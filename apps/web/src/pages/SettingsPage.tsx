@@ -54,6 +54,12 @@ export function SettingsPage() {
                 </div>
               </div>
               <div className="kpi-card">
+                <div className="kpi-label">Voice / Speech Engine</div>
+                <div className="kpi-value" style={{ fontSize: "1.2rem" }}>
+                  STT: {privacyQuery.data.stt_provider || "local"} / TTS: {privacyQuery.data.tts_engine}
+                </div>
+              </div>
+              <div className="kpi-card">
                 <div className="kpi-label">Retention Window</div>
                 <div className="kpi-value" style={{ fontSize: "1.2rem" }}>
                   {privacyQuery.data.retention_days} days

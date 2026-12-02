@@ -57,7 +57,9 @@ def evaluate_online(
 ) -> JudgeEvaluation:
     hits = _retriever(settings.rag_backend, str(Path(settings.storage_dir).resolve() / "retrieval_models")).retrieve(question + " " + " ".join(topics), top_k=max(1, min(settings.rag_top_k, 5))) if settings.enable_trusted_rag else []
     allowed = {hit.chunk.source_id for hit in hits}
-    references = format_evidence_for_prompt(hits, max_chars=4500)
+    rag_max_chars = max(600, min(settings.online_rag_max_chars, 4500))
+    judge_max_tokens = max(400, min(settings.online_judge_max_tokens, 2000))
+    references = format_evidence_for_prompt(hits, max_chars=rag_max_chars)
     system = (
         "Evaluate technical interview practice using six independent dimensions, 0 to 5. "
         "Correctness is factual truth; depth is mechanisms/trade-offs; relevance answers the question; "
@@ -84,7 +86,7 @@ def evaluate_online(
     evidence: dict[str, str] = {}
     for attempt in range(2):
         parsed, response = generate_model(
-            OnlineJudgment, provider, messages, max_tokens=2000, temperature=0, prompt_version="judge-v4.1",
+            OnlineJudgment, provider, messages, max_tokens=judge_max_tokens, temperature=0, prompt_version="judge-v4.1",
         )
         problems = []
         if set(parsed.reference_ids) - allowed:

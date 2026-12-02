@@ -234,3 +234,10 @@ The cleanup removed 50.7MB of regenerable cache/build/test output and the separa
 ## 13. Remaining PDF acceptance work
 
 Complete independently reviewed scoring/role coverage; run frozen held-out evaluation and concept/classification metrics; collect labeled English/Hindi/Hinglish microphone data and WER/CER/technical-term results; evaluate interruptions and noisy-room behavior; rate TTS naturalness/pronunciation; implement/test continuous streaming speech and neural VAD if required; and verify production hosting, TLS/WebRTC networking, storage and container builds. No completion percentage substitutes for those acceptance checks.
+
+## 14. Hosted Render and multi-provider routing
+
+- `config.py`, `llm/online.py`, `services/cloud_stt.py`, and `services/tts.py` support `ONLINE_PROVIDER=groq|nvidia|gemini|openrouter`, `STT_PROVIDER=auto|local|groq|deepgram|browser` (`DeepgramSTTProvider` with `nova-3`, `smart_format`, `utterances`, and PII-filtered `keyterm` parameters), and `TTS_ENGINE=browser|piper|deepgram|groq|edge-tts` (`_synthesize_deepgram` with `aura-2-thalia-en` WAV synthesis up to 2,000 chars and browser fallback).
+- `provider_meter.py` uses Postgres directly when `DATABASE_URL` is non-SQLite (retaining `provider-quota.db` isolation for SQLite). `job_worker.py` (`recover_interrupted_jobs`) reclaims stale running leases on startup and rescues interviews stuck in `scoring`.
+- `api/v1/ops.py` adds token-protected `POST /api/v1/ops/retention` triggered daily by `.github/workflows/retention-cron.yml`.
+- `render.yaml` defaults to `ONLINE_PROVIDER=nvidia` + `STT_PROVIDER=deepgram` + `TTS_ENGINE=deepgram` on `docker/render.Dockerfile` (`requirements/hosted.txt`), with `VITE_API_BASE_URL` host normalization in `client.ts`, SPA rewrite `/* -> /index.html`, conditional Live Voice visibility, and `SpeechRecognition` fallback in `InterviewRoomPage.tsx`. See [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md).

@@ -300,7 +300,7 @@ def build_llm_router(
     if cfg.llm_mode == "online":
         cfg.validate_online_llm()
         online_primary = get_online_provider(
-            "groq", cfg.resolve_role_api_key(role), cfg.resolve_role_model(role),
+            cfg.online_provider, cfg.resolve_role_api_key(role), cfg.resolve_role_model(role),
         )
         backup = cfg.backup_model.strip()
         online_fallback = (

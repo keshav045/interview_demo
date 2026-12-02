@@ -980,3 +980,27 @@ Owner request: remove files not required for the active project; the owner separ
 - Remaining release work: independent human-reviewed scoring and retrieval labels; frozen held-out concept/classification/score evaluation; real English/Hindi/Hinglish recordings and WER/CER/technical-term metrics; noise/interruption tests; TTS human ratings; continuous streaming/neural VAD if required; and production hosting/container/TLS/WebRTC verification.
 - Final post-cleanup full-suite verification: 114 passed in 42.87 seconds.
 - Command: venv\Scripts\python.exe -B -m pytest tests/ -q -p no:cacheprovider --disable-warnings --maxfail=2
+
+
+--------------------------------------------------------------------------------
+[2026-12-03, Asia/Calcutta] Render Hosting Readiness, NVIDIA NIM + Deepgram Stack
+
+1. What Changed / Why Changed:
+- Added Render Blueprint `render.yaml`, lean 512 MB production container `docker/render.Dockerfile`, and `requirements/hosted.txt` (omitting local-only heavy wheels `faster-whisper`, `fastembed`, `pandas`, `livekit`), plus dynamic `$PORT` binding in `docker/api.Dockerfile`.
+- Configured `render.yaml` for Render Free Tier with `ONLINE_PROVIDER=nvidia` (default models `meta/llama-3.1-8b-instruct` for interviewer/fast and `meta/llama-3.3-70b-instruct` for judge/coach), `STT_PROVIDER=deepgram` (`DEEPGRAM_STT_MODEL=nova-3`), `TTS_ENGINE=deepgram` (`DEEPGRAM_TTS_MODEL=aura-2-thalia-en`), `RAG_BACKEND=lightweight`, `LIVEKIT_ENABLED=false`, and `EPHEMERAL_STORAGE=true`.
+- Added selectable `ONLINE_PROVIDER=groq|gemini|openrouter|nvidia` routing with NVIDIA NIM `json_schema` support, per-role `ONLINE_MODEL_*` overrides, and configurable online judge budgets (`ONLINE_JUDGE_MAX_TOKENS=1200`, `ONLINE_RAG_MAX_CHARS=2400`) (`config.py`, `llm/online.py`, `llm/router.py`, `services/online_judge.py`, `api/v1/health.py`).
+- Added `DeepgramSTTProvider` (`POST https://api.deepgram.com/v1/listen`, `nova-3`, `smart_format=true`, `utterances=true`, `language=multi` default on `nova-3`, PII-safe `keyterm` hints, `WordTiming`, `speech_segments`, `low_confidence`, `Retry-After` cooldown) and parameterized `metered_speech_call(..., provider="deepgram-speech")` (`services/cloud_stt.py`, `services/provider_meter.py`), plus `STT_PROVIDER=browser` early return and cloud consent enforcement for Deepgram (`api/v1/interviews.py`).
+- Added `_synthesize_deepgram` (`POST https://api.deepgram.com/v1/speak`, `aura-2-thalia-en` WAV output, `<= 2000` char cap, RIFF validation, shared `_write_wav_cache`) (`services/tts.py`).
+- Normalized `postgres://` URLs to `postgresql://` and added Postgres `pool_pre_ping`/`pool_recycle` (`config.py`, `db/session.py`, `migrations/env.py`); stored quota buckets in Postgres directly when `DATABASE_URL` is non-SQLite (`services/provider_meter.py`).
+- Added `EPHEMERAL_STORAGE` immediate uploaded resume cleanup (`api/v1/resumes.py`), startup interrupted job recovery (`services/quota_jobs.py`, `services/job_worker.py`, `main.py`), stale-lock reclaim in `retry-evaluation`, and token-protected `POST /api/v1/ops/retention` with daily GitHub Actions workflow `.github/workflows/retention-cron.yml`.
+- Updated `apps/web/src/api/client.ts` to prefix `https://` for bare Render service hosts, `InterviewRoomPage.tsx` for Deepgram TTS audio fetch, conditional live-voice UI when `livekit_enabled=false`, and browser `SpeechRecognition` dictation when `stt_provider=browser`, `SettingsPage.tsx`, `docs/openapi.json`, `schema.d.ts`, `docs/DEPLOY_RENDER.md`, `README.md`, `docs/ARCHITECTURE.md`, and `gemini.md`.
+- Added unit tests in `tests/unit/test_hosted_render.py` (6 tests), `tests/unit/test_cloud_stt.py`, and `tests/unit/test_cloud_tts.py`.
+
+2. Measured Results:
+- `pytest tests -v --cov=apps/api/app --cov-fail-under=75`: 123 passed in 78.06s (0:01:18), total coverage 85.33% (mock/synthetic providers + `respx` HTTP mocks).
+- Playwright E2E (`npm --prefix interview_chatbot\apps\web run test:e2e`): 2 passed (22.5s) (desktop + mobile against mock API).
+- `ruff check`: `All checks passed!`; `mypy`: `0 issues found in 67 source files`; `bandit`: `exit 0`; `YAML+OpenAPI sync: True`; `npm run typecheck` (`tsc --noEmit`): `exit 0`; `npm run build` (`vite build`): `512 modules transformed`, built in `8.98s` (`dist/assets/index-DxtYRj9q.css` `5.93 kB`, `dist/assets/index-SighXDBc.js` `1,331.53 kB`).
+
+3. Not Run:
+- Live Render Blueprint deployment and `docker build -f docker/render.Dockerfile`: not run (pending GitHub push and user Postgres/NVIDIA/Deepgram secrets).
+- Live inference and speech calls against NVIDIA NIM and Deepgram (`Nova-3` STT / `Aura-2` TTS), as well as Gemini / OpenRouter / Groq live endpoints: not run (verified locally via `respx` HTTP mocks and `MockProvider`).

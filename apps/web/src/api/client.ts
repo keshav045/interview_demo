@@ -26,7 +26,9 @@ export type AudioTranscriptResponse = Schema<"AudioTranscriptResponse">;
 export type ReportPayload = Schema<"ReportPayload">;
 export type ReportPendingResponse = Schema<"ReportPendingResponse">;
 
-export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+const rawApiBase = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/$/, "");
+export const API_BASE_URL =
+  rawApiBase && !/^https?:\/\//i.test(rawApiBase) ? `https://${rawApiBase}` : rawApiBase;
 
 export class ApiRequestError extends Error {
   status: number;

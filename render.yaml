@@ -1,0 +1,71 @@
+# Render Blueprint for InterviewX (NVIDIA NIM LLMs + Deepgram Nova-3 STT & Aura-2 TTS)
+# Database: supply a managed PostgreSQL URL (e.g., Neon, Supabase, or Render Postgres) as DATABASE_URL.
+services:
+  - type: web
+    name: interviewx-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./docker/render.Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: ENV
+        value: prod
+      - key: LLM_MODE
+        value: online
+      - key: PRIVACY_MODE
+        value: cloud
+      - key: ALLOW_PAID_MODELS
+        value: "false"
+      - key: ALLOW_MOCK_FALLBACK
+        value: "false"
+      - key: EPHEMERAL_STORAGE
+        value: "true"
+      - key: RAG_BACKEND
+        value: lightweight
+      - key: LIVEKIT_ENABLED
+        value: "false"
+      - key: ONLINE_PROVIDER
+        value: nvidia
+      - key: STT_PROVIDER
+        value: deepgram
+      - key: DEEPGRAM_STT_MODEL
+        value: nova-3
+      - key: TTS_ENGINE
+        value: deepgram
+      - key: DEEPGRAM_TTS_MODEL
+        value: aura-2-thalia-en
+      # Provide your PostgreSQL connection string (postgres:// or postgresql://)
+      - key: DATABASE_URL
+        sync: false
+      # Free developer API keys (no credit card required for NVIDIA NIM & Deepgram $200 starter credit)
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: RETENTION_CRON_TOKEN
+        generateValue: true
+      - key: CORS_ORIGINS
+        fromService:
+          type: web
+          name: interviewx-web
+          property: host
+
+  - type: web
+    name: interviewx-web
+    runtime: static
+    rootDir: apps/web
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: interviewx-api
+          property: host

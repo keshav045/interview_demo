@@ -19,7 +19,7 @@ def _check_llm_provider_ready(settings: Settings) -> str:
     settings.validate_llm_privacy()
     if settings.llm_mode == "online":
         check_online_models(settings)
-        return "groq"
+        return settings.online_provider
 
     interviewer_prov = settings.resolve_role_provider("interviewer")
     judge_prov = settings.resolve_role_provider("judge")

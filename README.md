@@ -168,6 +168,10 @@ InterviewX configures `LLM_PROVIDER=mock` in `.env.example` ONLY for offline pip
    ```
    When `PRIVACY_MODE=local`, `LOCAL_LLM_HOSTS` permits only loopback, private IPs, and internal Docker service hostnames (public FQDNs and online `edge-tts` are rejected). When `PRIVACY_MODE=cloud`, contact details (email, phone, candidate name) are redacted from resume text before outbound extraction calls.
 
+## Deploying on Render (Free Tier)
+
+InterviewX includes [render.yaml](render.yaml), [docker/render.Dockerfile](docker/render.Dockerfile), and [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md) for deploying the API (`interviewx-api`) and static React frontend (`interviewx-web`) on Render with PostgreSQL (`DATABASE_URL`), **NVIDIA NIM** LLMs (`ONLINE_PROVIDER=nvidia`), **Deepgram** `Nova-3` STT + `Aura-2` TTS (`STT_PROVIDER=deepgram`, `TTS_ENGINE=deepgram`, with browser fallbacks), ephemeral upload cleanup (`EPHEMERAL_STORAGE=true`), and scheduled token-protected retention (`.github/workflows/retention-cron.yml`).
+
 ---
 
 ## Evaluation Benchmarks & Real-Model Measurements

@@ -1,0 +1,23 @@
+name: Scheduled Retention Cleanup
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+jobs:
+  purge-expired-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger retention endpoint when secrets are configured
+        env:
+          INTERVIEWX_API_URL: ${{ secrets.INTERVIEWX_API_URL }}
+          RETENTION_CRON_TOKEN: ${{ secrets.RETENTION_CRON_TOKEN }}
+        run: |
+          if [ -z "$INTERVIEWX_API_URL" ] || [ -z "$RETENTION_CRON_TOKEN" ]; then
+            echo "Skipping retention call: set INTERVIEWX_API_URL and RETENTION_CRON_TOKEN repository secrets."
+            exit 0
+          fi
+          base_url="${INTERVIEWX_API_URL%/}"
+          curl -fsS -X POST "${base_url}/api/v1/ops/retention" \
+            -H "X-Retention-Token: ${RETENTION_CRON_TOKEN}"

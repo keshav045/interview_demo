@@ -8,7 +8,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import auth, dev, health, interviews, meta, reports, resumes, voice
+from app.api.v1 import auth, dev, health, interviews, meta, ops, reports, resumes, voice
 from app.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
@@ -41,7 +41,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         stop = Event()
         worker = None
         if cfg.llm_mode == "online":
-            from app.services.job_worker import run_worker
+            from app.services.job_worker import recover_interrupted_jobs, run_worker
+            await run_in_threadpool(recover_interrupted_jobs, cfg)
             worker = Thread(target=run_worker, args=(cfg, stop), daemon=True, name="evaluation-worker")
             worker.start()
         try:
@@ -86,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api_v1.include_router(meta.router)
     api_v1.include_router(dev.router)
     api_v1.include_router(voice.router)
+    api_v1.include_router(ops.router)
 
     application.include_router(api_v1)
     application.include_router(health.router)

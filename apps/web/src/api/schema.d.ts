@@ -450,6 +450,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ops/retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Retention Cleanup
+         * @description Purge expired uploads, interviews, and guest sessions when authenticated with cron token.
+         */
+        post: operations["run_retention_cleanup_api_v1_ops_retention_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -870,6 +890,16 @@ export interface components {
             piper_available: boolean;
             /** Tts Notice */
             tts_notice: string;
+            /**
+             * Livekit Enabled
+             * @default false
+             */
+            livekit_enabled: boolean;
+            /**
+             * Stt Provider
+             * @default local
+             */
+            stt_provider: string;
             /** Max Upload Mb */
             max_upload_mb: number;
             /** Max Pdf Pages */
@@ -1226,6 +1256,20 @@ export interface components {
              * @default 0
              */
             parse_confidence: number;
+        };
+        /**
+         * RetentionRunResponse
+         * @description Summary counts returned by the scheduled retention purge endpoint.
+         */
+        RetentionRunResponse: {
+            /** Deleted Resumes */
+            deleted_resumes: number;
+            /** Deleted Interviews */
+            deleted_interviews: number;
+            /** Deleted Files */
+            deleted_files: number;
+            /** Deleted Guests */
+            deleted_guests: number;
         };
         /**
          * RoleOption
@@ -2050,6 +2094,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VoiceConnection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_retention_cleanup_api_v1_ops_retention_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Retention-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionRunResponse"];
                 };
             };
             /** @description Validation Error */

@@ -492,3 +492,53 @@ def fail_evaluation_job(
     db.expire(job)
     db.refresh(job)
     return job
+
+
+def reclaim_stale_running_jobs(
+    db: Session,
+    *,
+    stale_after_seconds: int = 60,
+    now: datetime | None = None,
+) -> tuple[int, int]:
+    """Recover jobs interrupted mid-run by container sleep/restart; return (requeued, failed)."""
+    if stale_after_seconds < 0:
+        raise ValueError("stale_after_seconds cannot be negative")
+    effective_now = _ensure_utc(now or _utc_now())
+    cutoff = effective_now - timedelta(seconds=stale_after_seconds)
+
+    exhausted_res = db.execute(
+        update(EvaluationJob)
+        .execution_options(synchronize_session=False)
+        .where(
+            EvaluationJob.status == "running",
+            EvaluationJob.locked_at <= cutoff,
+            EvaluationJob.attempts >= EvaluationJob.max_attempts,
+        )
+        .values(
+            status="failed",
+            locked_at=None,
+            completed_at=effective_now,
+            updated_at=effective_now,
+            last_error_code="WORKER_RESTARTED",
+            last_error_message="Evaluation worker restarted after exceeding maximum attempts.",
+        )
+    )
+    requeued_res = db.execute(
+        update(EvaluationJob)
+        .execution_options(synchronize_session=False)
+        .where(
+            EvaluationJob.status == "running",
+            EvaluationJob.locked_at <= cutoff,
+            EvaluationJob.attempts < EvaluationJob.max_attempts,
+        )
+        .values(
+            status="queued",
+            locked_at=None,
+            available_at=effective_now,
+            updated_at=effective_now,
+            last_error_code="WORKER_RESTARTED",
+            last_error_message="Resuming evaluation after service restart.",
+        )
+    )
+    db.flush()
+    return _affected_rows(requeued_res), _affected_rows(exhausted_res)

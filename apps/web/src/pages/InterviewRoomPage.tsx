@@ -86,6 +86,8 @@ export function InterviewRoomPage() {
   const chunksRef = useRef<Blob[]>([]);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const isBrowserStt = privacyQuery.data?.stt_provider === "browser";
 
   useEffect(() => {
     const iv = statusQuery.data;
@@ -155,7 +157,7 @@ export function InterviewRoomPage() {
       audioUrlRef.current = null;
     }
 
-    if (["piper", "groq"].includes(privacyQuery.data?.tts_engine || "")) {
+    if (["piper", "groq", "deepgram"].includes(privacyQuery.data?.tts_engine || "")) {
       try {
         const res = await api.fetchQuestionAudio(interviewId, currentQuestion.id);
         if (res.ok) {
@@ -185,9 +187,54 @@ export function InterviewRoomPage() {
     if (!currentQuestion) return;
     setError(null);
     setVoiceMessage("");
+    window.speechSynthesis?.cancel();
+    audioElRef.current?.pause();
+    if (isBrowserStt) {
+      type BrowserSpeechRecognition = {
+        lang: string;
+        interimResults: boolean;
+        continuous: boolean;
+        onresult: ((evt: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      const win = window as unknown as {
+        SpeechRecognition?: new () => BrowserSpeechRecognition;
+        webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+      };
+      const RecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+      if (!RecognitionCtor) {
+        setVoiceMessage("Browser speech recognition is unavailable here; type your answer below.");
+        return;
+      }
+      const recognition = new RecognitionCtor();
+      recognition.lang = "en-US";
+      recognition.interimResults = true;
+      recognition.continuous = true;
+      const baseText = answerText.trim();
+      recognition.onresult = (evt) => {
+        const spoken = Array.from({ length: evt.results.length }, (_, idx) => evt.results[idx][0].transcript)
+          .join(" ")
+          .trim();
+        setAnswerText(baseText ? `${baseText} ${spoken}` : spoken);
+      };
+      recognition.onerror = () => {
+        setRecording(false);
+        setVoiceMessage("Browser dictation could not capture audio; type your answer below.");
+      };
+      recognition.onend = () => {
+        speechRecRef.current = null;
+        setRecording(false);
+      };
+      speechRecRef.current = recognition;
+      recognition.start();
+      setRecording(true);
+      setVoiceMessage("Listening in browser... Click Stop Recording when finished and review the transcript.");
+      return;
+    }
     try {
-      window.speechSynthesis?.cancel();
-      audioElRef.current?.pause();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
       const recorder = new MediaRecorder(stream);
       chunksRef.current = [];
@@ -226,6 +273,11 @@ export function InterviewRoomPage() {
   }
 
   function handleStopRecording() {
+    if (speechRecRef.current && recording) {
+      speechRecRef.current.stop();
+      setRecording(false);
+      return;
+    }
     if (mediaRecorderRef.current && recording) {
       mediaRecorderRef.current.stop();
       setRecording(false);
@@ -370,10 +422,12 @@ export function InterviewRoomPage() {
           </h2>
 
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
-            <button type="button" className="btn btn-secondary btn-sm" disabled={recording || transcribing || submitting}
-              onClick={() => { if (realtimeRoom.current) { void realtimeRoom.current.disconnect(); realtimeRoom.current = null; setRealtimeState(""); } else void connectRealtime(); }}>
-              {realtimeState ? "Disconnect Live Voice" : "Connect Live Voice"}
-            </button>
+            {privacyQuery.data?.livekit_enabled ? (
+              <button type="button" className="btn btn-secondary btn-sm" disabled={recording || transcribing || submitting}
+                onClick={() => { if (realtimeRoom.current) { void realtimeRoom.current.disconnect(); realtimeRoom.current = null; setRealtimeState(""); } else void connectRealtime(); }}>
+                {realtimeState ? "Disconnect Live Voice" : "Connect Live Voice"}
+              </button>
+            ) : null}
             <button type="button" className="btn btn-secondary btn-sm" onClick={handleSpeakQuestion}>
               Read Question Aloud
             </button>
@@ -384,7 +438,11 @@ export function InterviewRoomPage() {
                 onClick={handleStartRecording}
                 disabled={transcribing || submitting || Boolean(realtimeState)}
               >
-                {transcribing ? "Transcribing..." : "Record Voice Answer"}
+                {transcribing
+                  ? "Transcribing..."
+                  : isBrowserStt
+                    ? "Dictate Voice Answer"
+                    : "Record Voice Answer"}
               </button>
             ) : (
               <button type="button" className="btn btn-danger btn-sm" onClick={handleStopRecording}>

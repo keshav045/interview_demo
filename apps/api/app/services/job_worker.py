@@ -2,18 +2,76 @@
 
 from threading import Event
 
+from sqlalchemy import exists, select, update
+
 from app.config import Settings
 from app.core.logging import get_logger
-from app.db.models import Interview
+from app.db.models import EvaluationJob, Interview
 from app.db.session import create_db_engine, create_session_factory
 from app.llm.base import LLMQuotaError
 from app.services.quota_jobs import (
     claim_next_evaluation_job,
     complete_evaluation_job,
+    enqueue_evaluation_job,
     fail_evaluation_job,
+    reclaim_stale_running_jobs,
 )
 
 logger = get_logger("app.jobs")
+
+
+def recover_interrupted_jobs(settings: Settings, *, stale_after_seconds: int = 60) -> None:
+    """Re-queue stale running jobs and rescue interviews stranded in 'scoring' after sleep/restart."""
+    factory = create_session_factory(create_db_engine(settings))
+    with factory() as db:
+        requeued, exhausted = reclaim_stale_running_jobs(db, stale_after_seconds=stale_after_seconds)
+        failed_ivs = 0
+        resumed_ivs = 0
+        scoring_ids = list(db.scalars(select(Interview.id).where(Interview.status == "scoring")))
+        for iv_id in scoring_ids:
+            has_pending = bool(
+                db.scalar(
+                    select(
+                        exists().where(
+                            EvaluationJob.interview_id == iv_id,
+                            EvaluationJob.status.in_(["queued", "running"]),
+                        )
+                    )
+                )
+            )
+            if has_pending:
+                continue
+            has_failed = bool(
+                db.scalar(
+                    select(
+                        exists().where(
+                            EvaluationJob.interview_id == iv_id,
+                            EvaluationJob.status == "failed",
+                        )
+                    )
+                )
+            )
+            if has_failed:
+                db.execute(update(Interview).where(Interview.id == iv_id).values(status="failed"))
+                failed_ivs += 1
+            else:
+                enqueue_evaluation_job(
+                    db,
+                    kind="evaluate",
+                    idempotency_key=f"recover:{iv_id}",
+                    interview_id=iv_id,
+                    payload={"done": True},
+                )
+                resumed_ivs += 1
+        db.commit()
+        if requeued or exhausted or failed_ivs or resumed_ivs:
+            logger.info(
+                "recovered_evaluation_jobs",
+                requeued=requeued,
+                exhausted=exhausted,
+                failed_interviews=failed_ivs,
+                resumed_interviews=resumed_ivs,
+            )
 
 
 def process_next_job(settings: Settings) -> bool:
@@ -21,7 +79,9 @@ def process_next_job(settings: Settings) -> bool:
 
     factory = create_session_factory(create_db_engine(settings))
     with factory() as db:
-        job = claim_next_evaluation_job(db, kinds=["evaluate"], lease_seconds=1800)
+        job = claim_next_evaluation_job(
+            db, kinds=["evaluate"], lease_seconds=max(30, int(settings.job_lease_seconds))
+        )
         db.commit()
         if job is None:
             return False

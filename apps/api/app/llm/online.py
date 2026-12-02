@@ -10,9 +10,24 @@ from typing import Any
 
 import httpx
 
-from app.config import GROQ_BASE_URL, ONLINE_ROLES, OPENROUTER_BASE_URL, Settings
+from app.config import (
+    GEMINI_BASE_URL,
+    GROQ_BASE_URL,
+    NVIDIA_BASE_URL,
+    ONLINE_PROVIDER_BASE_URLS,
+    ONLINE_ROLES,
+    OPENROUTER_BASE_URL,
+    Settings,
+)
 from app.llm.base import LLMQuotaError, LLMResult, LLMUnavailableError
 from app.llm.openai_compat import OpenAICompatProvider
+
+_PROVIDER_DISPLAY_NAMES = {
+    "groq": "Groq",
+    "openrouter": "OpenRouter",
+    "gemini": "Gemini",
+    "nvidia": "NVIDIA",
+}
 
 
 def _retry_after_seconds(value: str) -> float:
@@ -33,11 +48,8 @@ class OnlineChatProvider(OpenAICompatProvider):
     """Uses fixed endpoints and backs off for the provider's requested quota window."""
 
     def __init__(self, provider_name: str, api_key: str, model: str) -> None:
-        super().__init__(
-            GROQ_BASE_URL if provider_name == "groq" else OPENROUTER_BASE_URL,
-            api_key,
-            model,
-        )
+        base_url = ONLINE_PROVIDER_BASE_URLS.get(provider_name, OPENROUTER_BASE_URL)
+        super().__init__(base_url, api_key, model)
         self.provider_name = provider_name
         self._lock = Lock()
         self._cooldown_until = 0.0
@@ -52,12 +64,20 @@ class OnlineChatProvider(OpenAICompatProvider):
                     "type": "json_schema",
                     "json_schema": {"name": "interviewx_result", "strict": False, "schema": json_schema},
                 }
-        else:
+        elif self.provider_name in {"gemini", "nvidia"}:
+            if json_schema is not None:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "interviewx_result", "strict": False, "schema": json_schema},
+                }
+        elif self.provider_name == "openrouter":
             super()._configure_payload(payload, json_schema)
             payload["provider"] = {
                 "max_price": {"prompt": 0, "completion": 0, "request": 0},
                 "require_parameters": True,
             }
+        else:
+            super()._configure_payload(payload, json_schema)
 
     def _check_response(self, response: httpx.Response) -> None:
         if response.status_code == 429:
@@ -92,24 +112,44 @@ def get_online_provider(provider: str, api_key: str, model: str) -> OnlineChatPr
 
 
 def _list_model_ids(base_url: str, api_key: str) -> set[str]:
+    provider_by_url = {
+        GROQ_BASE_URL: "Groq",
+        OPENROUTER_BASE_URL: "OpenRouter",
+        GEMINI_BASE_URL: "Gemini",
+        NVIDIA_BASE_URL: "NVIDIA",
+    }
+    provider = provider_by_url.get(base_url, "Online LLM")
     try:
         response = httpx.get(
             f"{base_url}/models", headers={"Authorization": f"Bearer {api_key}"}, timeout=5.0,
         )
         response.raise_for_status()
-        return {model["id"] for model in response.json()["data"] if model.get("active", True)}
+        ids = set()
+        for model in response.json()["data"]:
+            if not model.get("active", True):
+                continue
+            mid = str(model["id"])
+            if base_url == GEMINI_BASE_URL:
+                mid = mid.removeprefix("models/")
+            ids.add(mid)
+        return ids
     except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        provider = "Groq" if base_url == GROQ_BASE_URL else "OpenRouter"
         raise LLMUnavailableError(f"Could not verify {provider} model availability") from exc
 
 
 def check_online_models(settings: Settings) -> None:
     """Verify that the provider catalogs contain the configured models."""
     settings.validate_online_llm()
+    prov = settings.online_provider
+    label = _PROVIDER_DISPLAY_NAMES.get(prov, prov.title())
+    base_url = ONLINE_PROVIDER_BASE_URLS[prov]
     expected = {settings.resolve_role_model(role) for role in ONLINE_ROLES}
-    missing = expected - _list_model_ids(GROQ_BASE_URL, settings.resolve_role_api_key())
+    available = _list_model_ids(base_url, settings.resolve_role_api_key())
+    if prov == "openrouter" and "openrouter/free" in expected and "openrouter/free" not in available:
+        expected = expected - {"openrouter/free"}
+    missing = expected - available
     if missing:
-        raise LLMUnavailableError(f"Missing Groq models: {', '.join(sorted(missing))}")
+        raise LLMUnavailableError(f"Missing {label} models: {', '.join(sorted(missing))}")
     backup = settings.backup_model.strip()
     if backup and backup not in _list_model_ids(OPENROUTER_BASE_URL, settings.openrouter_api_key.strip()):
         raise LLMUnavailableError(f"Missing OpenRouter model: {backup}")

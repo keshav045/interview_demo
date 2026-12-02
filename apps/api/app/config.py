@@ -22,12 +22,46 @@ _VALID_PROVIDERS = {"mock", "ollama", "openai_compat"}
 ONLINE_ROLES = ("interviewer", "judge", "fast")
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-_ONLINE_MODELS = {
-    "interviewer": "qwen/qwen3.8-27b",
-    "judge": "openai/gpt-oss-120b",
-    "fast": "openai/gpt-oss-20b",
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+ONLINE_PROVIDER_BASE_URLS = {
+    "groq": GROQ_BASE_URL,
+    "openrouter": OPENROUTER_BASE_URL,
+    "gemini": GEMINI_BASE_URL,
+    "nvidia": NVIDIA_BASE_URL,
 }
+DEFAULT_ONLINE_MODELS: dict[str, dict[str, str]] = {
+    "groq": {
+        "interviewer": "qwen/qwen3.8-27b",
+        "judge": "openai/gpt-oss-120b",
+        "fast": "openai/gpt-oss-20b",
+    },
+    "gemini": {
+        "interviewer": "gemini-2.5-flash-lite",
+        "judge": "gemini-2.5-flash",
+        "fast": "gemini-2.5-flash-lite",
+    },
+    "openrouter": {
+        "interviewer": "openrouter/free",
+        "judge": "openrouter/free",
+        "fast": "openrouter/free",
+    },
+    "nvidia": {
+        "interviewer": "meta/llama-3.1-8b-instruct",
+        "judge": "meta/llama-3.3-70b-instruct",
+        "fast": "meta/llama-3.1-8b-instruct",
+    },
+}
+_ONLINE_MODELS = DEFAULT_ONLINE_MODELS["groq"]
 _FREE_OPENROUTER_MODEL = re.compile(r"[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*:free", re.I)
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalize postgres:// URLs from PaaS providers to SQLAlchemy 2.x postgresql://."""
+    raw = str(url).strip()
+    if raw.startswith("postgres://"):
+        return "postgresql://" + raw[len("postgres://") :]
+    return raw
 
 
 def is_safe_local_or_private_host(host: str) -> bool:
@@ -96,11 +130,19 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./interviewx.db"
 
     llm_mode: Literal["legacy", "online"] = "legacy"
+    online_provider: Literal["groq", "gemini", "openrouter", "nvidia"] = "groq"
     allow_paid_models: Literal[False] = False
     groq_api_key: str = ""
     groq_free_tier_confirmed: bool = False
+    gemini_api_key: str = ""
+    nvidia_api_key: str = ""
     openrouter_api_key: str = ""
     backup_model: str = ""
+    online_model_interviewer: str = ""
+    online_model_judge: str = ""
+    online_model_fast: str = ""
+    online_judge_max_tokens: int = 1200
+    online_rag_max_chars: int = 2400
 
     llm_provider: Literal["mock", "ollama", "openai_compat"] = "mock"
     llm_base_url: str = ""
@@ -153,9 +195,12 @@ class Settings(BaseSettings):
     stt_device: str = "cpu"
     stt_compute: str = "int8"
     stt_initial_prompt: str = ""
-    tts_engine: Literal["browser", "piper", "edge-tts", "groq"] = "browser"
+    tts_engine: Literal["browser", "piper", "edge-tts", "groq", "deepgram"] = "browser"
     piper_bin: str = "piper"
     piper_model: str = ""
+    deepgram_api_key: str = ""
+    deepgram_stt_model: str = "nova-3"
+    deepgram_tts_model: str = "aura-2-thalia-en"
     enable_code_executor: bool = False
 
     sentry_dsn: str = ""
@@ -164,12 +209,15 @@ class Settings(BaseSettings):
     langfuse_host: str = ""
 
     storage_dir: str = "./storage"
+    ephemeral_storage: bool = False
+    retention_cron_token: str = ""
+    job_lease_seconds: int = 300
     livekit_enabled: bool = False
     livekit_url: str = "ws://127.0.0.1:7880"
     livekit_api_key: str = "devkey"
     livekit_api_secret: str = ""
     voice_api_url: str = "http://127.0.0.1:8001"
-    stt_provider: Literal["auto", "local", "groq"] = "auto"
+    stt_provider: Literal["auto", "local", "groq", "deepgram", "browser"] = "auto"
     stt_fast_model: Literal["whisper-large-v3-turbo"] = "whisper-large-v3-turbo"
     stt_verify_model: Literal["whisper-large-v3"] = "whisper-large-v3"
     stt_verify_uncertain: bool = True
@@ -186,7 +234,23 @@ class Settings(BaseSettings):
     def effective_stt_provider(self) -> str:
         if self.stt_provider != "auto":
             return self.stt_provider
-        return "groq" if self.llm_mode == "online" else "local"
+        if self.llm_mode == "online":
+            if self.deepgram_api_key.strip():
+                return "deepgram"
+            if self.groq_api_key.strip() and self.groq_free_tier_confirmed:
+                return "groq"
+            return "browser"
+        return "local"
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_db_url(cls, value: object) -> str:
+        return normalize_database_url(str(value or "sqlite:///./interviewx.db"))
+
+    @field_validator("online_provider", mode="before")
+    @classmethod
+    def _normalize_online_provider(cls, value: object) -> str:
+        return str(value or "groq").strip().lower() or "groq"
 
     @field_validator("env", mode="before")
     @classmethod
@@ -219,16 +283,23 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> list[str]:
-        """Return configured CORS origins; default to Vite dev origin in dev only."""
-        origins = [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        """Return configured CORS origins; normalize bare Render hostnames and dev Vite origin."""
+        origins: list[str] = []
+        for raw in self.cors_origins.split(","):
+            item = raw.strip().rstrip("/")
+            if not item:
+                continue
+            if item != "*" and "://" not in item:
+                item = f"https://{item}"
+            origins.append(item)
         if not origins and not self.is_prod:
             return ["http://localhost:5173"]
         return origins
 
     def resolve_role_provider(self, role: str = "interviewer") -> str:
-        """Return effective provider name for 'interviewer' or 'judge'."""
+        """Return effective provider name for 'interviewer', 'judge', or 'fast'."""
         if self.llm_mode == "online":
-            return "groq"
+            return self.online_provider
         if role == "judge" and self.llm_provider_judge:
             return self.llm_provider_judge
         return self.llm_provider
@@ -236,26 +307,37 @@ class Settings(BaseSettings):
     def resolve_role_base_url(self, role: str = "interviewer") -> str:
         """Return effective base URL for role, defaulting Ollama to local port 11434."""
         prov = self.resolve_role_provider(role)
-        if prov == "groq":
-            return GROQ_BASE_URL
+        if self.llm_mode == "online":
+            return ONLINE_PROVIDER_BASE_URLS[prov]
         raw = self.llm_base_url_judge if (role == "judge" and self.llm_base_url_judge) else self.llm_base_url
         if not raw and prov == "ollama":
             return "http://localhost:11434"
         return raw
 
     def resolve_role_api_key(self, role: str = "interviewer") -> str:
-        """Return effective API key for 'interviewer' or 'judge'."""
+        """Return effective API key for 'interviewer', 'judge', or 'fast'."""
         if self.llm_mode == "online":
+            if self.online_provider == "gemini":
+                return self.gemini_api_key.strip()
+            if self.online_provider == "openrouter":
+                return self.openrouter_api_key.strip()
+            if self.online_provider == "nvidia":
+                return self.nvidia_api_key.strip()
             return self.groq_api_key.strip()
         if role == "judge" and self.llm_api_key_judge:
             return self.llm_api_key_judge
         return self.llm_api_key
 
     def resolve_role_model(self, role: str = "interviewer") -> str:
-        """Return configured model tag for 'interviewer' or 'judge'."""
+        """Return configured model tag for 'interviewer', 'judge', or 'fast'."""
         prov = self.resolve_role_provider(role)
-        if prov == "groq":
-            return _ONLINE_MODELS[role]
+        if self.llm_mode == "online":
+            overrides = {
+                "interviewer": self.online_model_interviewer.strip(),
+                "judge": self.online_model_judge.strip(),
+                "fast": self.online_model_fast.strip(),
+            }
+            return overrides.get(role, "") or DEFAULT_ONLINE_MODELS[prov][role]
         if role == "judge":
             chosen = self.llm_model_judge or self.llm_model_interviewer
         else:
@@ -294,11 +376,11 @@ class Settings(BaseSettings):
         parse_local_llm_hosts(self.local_llm_hosts)
         if self.privacy_mode != "local":
             return
-        if self.effective_stt_provider == "groq":
+        if self.effective_stt_provider in {"groq", "deepgram"}:
             raise ValueError("Cloud speech requires PRIVACY_MODE=cloud")
-        if self.tts_engine in {"edge-tts", "groq"}:
+        if self.tts_engine in {"edge-tts", "groq", "deepgram"}:
             raise ValueError(
-                "PRIVACY_MODE=local forbids online edge-tts; use piper or browser SpeechSynthesis."
+                f"PRIVACY_MODE=local forbids online {self.tts_engine}; use piper or browser SpeechSynthesis."
             )
         for role in ("interviewer", "judge"):
             prov = self.resolve_role_provider(role)
@@ -326,13 +408,27 @@ class Settings(BaseSettings):
         raise ValueError("ALLOW_PAID_MODELS must be false")
 
     def validate_online_llm(self) -> None:
-        """Require a Free tier Groq account and a concrete, optional OpenRouter free route."""
+        """Require free-tier credentials for the active online provider and safe fallbacks."""
         if self.llm_mode != "online":
             return
         if self.privacy_mode != "cloud":
             raise ValueError("LLM_MODE=online requires PRIVACY_MODE=cloud")
-        if not self.groq_api_key.strip() or not self.groq_free_tier_confirmed:
-            raise ValueError("Set GROQ_API_KEY and confirm the Groq organization is on the Free tier")
+        if self.online_provider == "groq":
+            if not self.groq_api_key.strip() or not self.groq_free_tier_confirmed:
+                raise ValueError("Set GROQ_API_KEY and confirm the Groq organization is on the Free tier")
+        elif self.online_provider == "gemini":
+            if not self.gemini_api_key.strip():
+                raise ValueError("Set GEMINI_API_KEY when ONLINE_PROVIDER=gemini")
+        elif self.online_provider == "nvidia":
+            if not self.nvidia_api_key.strip():
+                raise ValueError("Set NVIDIA_API_KEY when ONLINE_PROVIDER=nvidia")
+        elif self.online_provider == "openrouter":
+            if not self.openrouter_api_key.strip():
+                raise ValueError("Set OPENROUTER_API_KEY when ONLINE_PROVIDER=openrouter")
+            for role in ONLINE_ROLES:
+                chosen = self.resolve_role_model(role)
+                if chosen != "openrouter/free" and not _FREE_OPENROUTER_MODEL.fullmatch(chosen):
+                    raise ValueError("OpenRouter models must be 'openrouter/free' or end in :free")
         if self.allow_mock_fallback or self.llm_fallback_provider or self.llm_fallback_model:
             raise ValueError("Online mode accepts only BACKUP_MODEL as a fallback")
         if self.enable_topic_coverage:

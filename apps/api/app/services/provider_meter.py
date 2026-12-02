@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from sqlalchemy import Table
+from sqlalchemy import Engine, Table
 
 from app.config import Settings
 from app.db.models import ProviderQuotaBucket, ProviderUsage
@@ -22,24 +22,45 @@ from app.services.quota_jobs import (
 )
 
 
-def metered_speech_call(
-    settings: Settings, model: str, duration_s: float, dispatch: Callable[[], dict[str, Any]],
-) -> dict[str, Any]:
-    """Persist each Whisper request and audio-second reservation before dispatch."""
-    directory = Path(settings.storage_dir).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    meter_cfg = settings.model_copy(update={"database_url": f"sqlite:///{(directory / 'provider-quota.db').as_posix()}"})
-    engine = create_db_engine(meter_cfg)
+def _quota_engine(settings: Settings) -> Engine:
+    """Use Postgres directly in hosted deployments; isolate SQLite quota ledger locally."""
+    if not settings.database_url.startswith("sqlite"):
+        engine = create_db_engine(settings)
+    else:
+        directory = Path(settings.storage_dir).resolve()
+        directory.mkdir(parents=True, exist_ok=True)
+        meter_cfg = settings.model_copy(
+            update={"database_url": f"sqlite:///{(directory / 'provider-quota.db').as_posix()}"}
+        )
+        engine = create_db_engine(meter_cfg)
     cast(Table, ProviderQuotaBucket.__table__).create(engine, checkfirst=True)
     cast(Table, ProviderUsage.__table__).create(engine, checkfirst=True)
+    return engine
+
+
+def metered_speech_call(
+    settings: Settings,
+    model: str,
+    duration_s: float,
+    dispatch: Callable[[], dict[str, Any]],
+    *,
+    provider: str = "groq-speech",
+    policies: list[QuotaPolicy] | None = None,
+) -> dict[str, Any]:
+    """Persist each cloud STT request and audio-second reservation before dispatch."""
+    engine = _quota_engine(settings)
     seconds = max(10, math.ceil(duration_s))
+    active_policies = policies or [
+        QuotaPolicy(60, 20, 7200),
+        QuotaPolicy(3600, 2000, 7200),
+        QuotaPolicy(86400, 2000, 28800),
+    ]
     with create_session_factory(engine)() as db:
         try:
             usage = reserve_provider_request(
-                db, provider="groq-speech", model=model, task="transcription-audio-seconds",
+                db, provider=provider, model=model, task="transcription-audio-seconds",
                 idempotency_key=uuid.uuid4().hex, estimated_tokens=seconds,
-                policies=[QuotaPolicy(60, 20, 7200), QuotaPolicy(3600, 2000, 7200),
-                          QuotaPolicy(86400, 2000, 28800)],
+                policies=active_policies,
             )
             db.commit()
         except QuotaExceededError as exc:
@@ -63,13 +84,7 @@ def metered_call(
     settings: Settings, provider: str, model: str, messages: list[dict[str, str]],
     schema: dict | None, max_tokens: int, dispatch: Callable[[], LLMResult],
 ) -> LLMResult:
-    # Separate SQLite file prevents accounting writes from blocking an answer transaction.
-    directory = Path(settings.storage_dir).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    meter_cfg = settings.model_copy(update={"database_url": f"sqlite:///{(directory / 'provider-quota.db').as_posix()}"})
-    engine = create_db_engine(meter_cfg)
-    cast(Table, ProviderQuotaBucket.__table__).create(engine, checkfirst=True)
-    cast(Table, ProviderUsage.__table__).create(engine, checkfirst=True)
+    engine = _quota_engine(settings)
     factory = create_session_factory(engine)
     estimate = max_tokens + (len(json.dumps(messages, ensure_ascii=False).encode()) + len(json.dumps(schema).encode()) + 2) // 3
     policies = [

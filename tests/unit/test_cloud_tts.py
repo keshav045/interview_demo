@@ -37,3 +37,29 @@ def test_cloud_tts_quota_returns_safe_fallback(tmp_path):
     respx.post("https://api.groq.com/openai/v1/audio/speech").respond(429)
     with pytest.raises(TTSUnavailableError, match="paused"):
         synthesize_question_audio("Explain your approach.", settings(tmp_path, privacy_mode="cloud"))
+
+
+@respx.mock
+def test_deepgram_tts_caches_wav_respects_privacy_and_limit(tmp_path):
+    dg_local = Settings(
+        _env_file=None,
+        tts_engine="deepgram",
+        deepgram_api_key="dg-key",
+        privacy_mode="local",
+        storage_dir=str(tmp_path),
+    )
+    with pytest.raises(PrivacyViolationError):
+        synthesize_question_audio("Explain caching.", dg_local)
+
+    dg_cloud = dg_local.model_copy(update={"privacy_mode": "cloud"})
+    route = respx.post("https://api.deepgram.com/v1/speak").mock(
+        return_value=httpx.Response(200, content=b"RIFF" + b"\0" * 100)
+    )
+    wav_path, cached = synthesize_question_audio("Explain caching.", dg_cloud)
+    assert wav_path.exists() and not cached
+    assert route.calls.last.request.headers["Authorization"] == "Token dg-key"
+    assert "model=aura-2-thalia-en" in str(route.calls.last.request.url)
+    assert synthesize_question_audio("Explain caching.", dg_cloud)[1]
+    with pytest.raises(TTSUnavailableError, match="2000-character"):
+        synthesize_question_audio("x" * 2001, dg_cloud)
+    assert route.call_count == 1

@@ -1,7 +1,7 @@
 """Interview creation, answer submission, history, and deletion endpoints."""
 
 import inspect
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import (
@@ -39,7 +39,11 @@ from app.schemas.interview import (
     InterviewHistoryResponse,
     InterviewStatusResponse,
 )
-from app.services.cloud_stt import CloudSTTQuotaError, get_groq_whisper_provider
+from app.services.cloud_stt import (
+    CloudSTTQuotaError,
+    get_deepgram_stt_provider,
+    get_groq_whisper_provider,
+)
 from app.services.interview_engine import (
     advance_online_interview_after_scoring,
     create_interview_session,
@@ -73,12 +77,22 @@ def retry_evaluation(
         raise AppError(404, "INTERVIEW_NOT_FOUND", "Interview not found.")
     if interview.user_id != current_user.id:
         raise AppError(403, "FORBIDDEN", "You do not have access to this interview.")
-    jobs = list(db.scalars(select(EvaluationJob).where(
-        EvaluationJob.interview_id == interview_id, EvaluationJob.status == "failed",
-    )))
+    stale_cutoff = datetime.now(timezone.utc) - timedelta(seconds=60)
+    jobs = list(
+        db.scalars(
+            select(EvaluationJob).where(
+                EvaluationJob.interview_id == interview_id,
+                (
+                    (EvaluationJob.status == "failed")
+                    | ((EvaluationJob.status == "running") & (EvaluationJob.locked_at <= stale_cutoff))
+                ),
+            )
+        )
+    )
     for job in jobs:
         job.status = "queued"
         job.attempts = 0
+        job.locked_at = None
         job.available_at = datetime.now(timezone.utc)
         job.completed_at = None
         job.last_error_code = None
@@ -293,7 +307,18 @@ async def upload_audio_answer(
     if target_q.answers or target_q.idx != int((interview.settings_json or {}).get("current_idx", 1)):
         raise AppError(409, "INVALID_QUESTION_STATE", "Record an answer for the current question.")
 
-    if settings.effective_stt_provider == "groq" and (
+    if settings.effective_stt_provider == "browser":
+        return AudioTranscriptResponse(
+            question_id=question_id,
+            transcript="",
+            delivery_metrics=None,
+            stt_engine="browser-speech",
+            audio_retained=False,
+            fallback_to_text=True,
+            message="Server speech recognition is disabled in hosted mode; use browser dictation or type your answer.",
+        )
+
+    if settings.effective_stt_provider in {"groq", "deepgram"} and (
         interview.resume is None or interview.resume.cloud_consent_at is None
     ):
         raise AppError(422, "CLOUD_CONSENT_REQUIRED", "Upload your resume with cloud consent before using cloud speech.")
@@ -330,7 +355,19 @@ async def upload_audio_answer(
             except AppError:
                 role_topics = []
 
-            if settings.effective_stt_provider == "groq":
+            if settings.effective_stt_provider == "deepgram":
+                tx = get_deepgram_stt_provider(
+                    settings.deepgram_api_key, timeout_s=settings.stt_timeout_s,
+                ).transcribe(
+                    wav_path,
+                    duration_s,
+                    model=settings.deepgram_stt_model,
+                    resume_skills=resume_skills,
+                    role_topics=role_topics,
+                    language=settings.stt_language,
+                    quota_settings=settings,
+                )
+            elif settings.effective_stt_provider == "groq":
                 tx = get_groq_whisper_provider(
                     settings.groq_api_key, timeout_s=settings.stt_timeout_s,
                 ).transcribe(

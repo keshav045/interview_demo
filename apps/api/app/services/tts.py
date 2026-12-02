@@ -40,6 +40,12 @@ def is_piper_available(settings: Settings | None = None) -> bool:
 def get_tts_mode(settings: Settings | None = None) -> dict[str, str]:
     """Return active TTS engine mode, Piper readiness, and non-blocking UI notice."""
     cfg = settings or get_settings()
+    if cfg.tts_engine == "deepgram":
+        return {
+            "engine": "deepgram",
+            "available": "true" if cfg.privacy_mode == "cloud" and bool(cfg.deepgram_api_key.strip()) else "false",
+            "message": "Deepgram Aura-2 speech active; browser fallback when unavailable.",
+        }
     if cfg.tts_engine == "groq":
         return {"engine": "groq", "available": "true" if cfg.privacy_mode == "cloud" and cfg.groq_free_tier_confirmed else "false",
                 "message": "Groq Orpheus English speech; short questions only, with browser fallback when unavailable."}
@@ -84,7 +90,8 @@ def get_tts_cache_path(question_text: str, settings: Settings | None = None) -> 
     """Compute deterministic cache WAV path under STORAGE_DIR/tts_cache keyed by question hash."""
     cfg = settings or get_settings()
     clean = " ".join(question_text.strip().split())
-    digest = hashlib.sha256(f"{cfg.tts_engine}:{clean}".encode("utf-8")).hexdigest()
+    variant = f"{cfg.tts_engine}:{cfg.deepgram_tts_model}" if cfg.tts_engine == "deepgram" else cfg.tts_engine
+    digest = hashlib.sha256(f"{variant}:{clean}".encode("utf-8")).hexdigest()
     cache_dir = Path(cfg.storage_dir).resolve() / "tts_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir / f"{digest}.wav"
@@ -99,6 +106,9 @@ def synthesize_question_audio(
     clean = " ".join(text.strip().split())
     if not clean:
         raise TTSUnavailableError("Question text is empty.")
+
+    if cfg.tts_engine == "deepgram":
+        return _synthesize_deepgram(clean, cfg)
 
     if cfg.tts_engine == "groq":
         return _synthesize_groq(clean, cfg)
@@ -156,6 +166,90 @@ def synthesize_with_edge_tts(text: str, settings: Settings | None = None) -> Pat
     raise TTSUnavailableError(f"edge-tts client is not enabled in this build (text len={len(text)}).")
 
 
+def _write_wav_cache(cached: Path, content: bytes) -> Path:
+    temporary = cached.with_name(f"{cached.stem}.{uuid.uuid4().hex}.tmp.wav")
+    try:
+        temporary.write_bytes(content)
+        temporary.replace(cached)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return cached
+
+
+def _synthesize_deepgram(text: str, settings: Settings) -> tuple[Path, bool]:
+    from app.llm.base import LLMError, LLMQuotaError, LLMResult
+    from app.services.provider_meter import metered_call
+
+    if settings.privacy_mode != "cloud":
+        raise PrivacyViolationError("Deepgram speech requires cloud processing consent.")
+    api_key = settings.deepgram_api_key.strip()
+    if not api_key:
+        raise TTSUnavailableError("DEEPGRAM_API_KEY is missing; using browser voice fallback.")
+    if len(text) > 2000:
+        raise TTSUnavailableError("This question exceeds the Deepgram 2000-character limit; using browser voice.")
+    cached = get_tts_cache_path(text, settings)
+    if cached.exists() and cached.stat().st_size > 44:
+        return cached, True
+    content = b""
+    tts_model = settings.deepgram_tts_model.strip() or "aura-2-thalia-en"
+
+    def dispatch() -> LLMResult:
+        nonlocal content
+        response = httpx.post(
+            "https://api.deepgram.com/v1/speak",
+            params={
+                "model": tts_model,
+                "encoding": "linear16",
+                "container": "wav",
+                "sample_rate": "24000",
+            },
+            headers={
+                "Authorization": f"Token {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={"text": text},
+            timeout=30,
+        )
+        if response.status_code == 429:
+            raise LLMQuotaError("Deepgram speech quota exhausted")
+        if not response.is_success:
+            raise TTSUnavailableError(
+                f"Deepgram speech unavailable (HTTP {response.status_code}); using the browser voice."
+            )
+        if not response.content.startswith(b"RIFF"):
+            raise TTSUnavailableError("Deepgram speech returned an unsupported audio format; using the browser voice.")
+        content = response.content
+        return LLMResult(
+            text="",
+            model=tts_model,
+            provider="deepgram-tts",
+            usage={"prompt_tokens": len(text), "completion_tokens": 0},
+            finish_reason="audio",
+        )
+
+    budget = settings.model_copy(
+        update={
+            "quota_requests_minute": 60,
+            "quota_requests_day": 5000,
+            "quota_tokens_minute": 40000,
+            "quota_tokens_day": 500000,
+        }
+    )
+    try:
+        metered_call(
+            budget,
+            "deepgram-tts",
+            tts_model,
+            [{"role": "user", "content": text}],
+            None,
+            len(text),
+            dispatch,
+        )
+    except (LLMError, httpx.HTTPError) as exc:
+        raise TTSUnavailableError("Deepgram speech paused; using the browser voice.") from exc
+    return _write_wav_cache(cached, content), False
+
+
 def _synthesize_groq(text: str, settings: Settings) -> tuple[Path, bool]:
     from app.llm.base import LLMError, LLMQuotaError, LLMResult
     from app.services.provider_meter import metered_call
@@ -200,13 +294,7 @@ def _synthesize_groq(text: str, settings: Settings) -> tuple[Path, bool]:
                      [{"role": "user", "content": text}], None, len(text), dispatch)
     except (LLMError, httpx.HTTPError) as exc:
         raise TTSUnavailableError("Cloud speech paused; using the browser voice.") from exc
-    temporary = cached.with_name(f"{cached.stem}.{uuid.uuid4().hex}.tmp.wav")
-    try:
-        temporary.write_bytes(content)
-        temporary.replace(cached)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return cached, False
+    return _write_wav_cache(cached, content), False
 
 
 def synthesize_with_piper(text: str, settings: Settings | None = None) -> Path | None:

@@ -1108,6 +1108,56 @@
         }
       }
     },
+    "/api/v1/ops/retention": {
+      "post": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "Run Retention Cleanup",
+        "description": "Purge expired uploads, interviews, and guest sessions when authenticated with cron token.",
+        "operationId": "run_retention_cleanup_api_v1_ops_retention_post",
+        "parameters": [
+          {
+            "name": "X-Retention-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Retention-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionRunResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -2013,6 +2063,16 @@
             "type": "string",
             "title": "Tts Notice"
           },
+          "livekit_enabled": {
+            "type": "boolean",
+            "title": "Livekit Enabled",
+            "default": false
+          },
+          "stt_provider": {
+            "type": "string",
+            "title": "Stt Provider",
+            "default": "local"
+          },
           "max_upload_mb": {
             "type": "integer",
             "title": "Max Upload Mb"
@@ -2824,6 +2884,35 @@
         "type": "object",
         "title": "ResumeProfile",
         "description": "Canonical structured candidate profile (Appendix A)."
+      },
+      "RetentionRunResponse": {
+        "properties": {
+          "deleted_resumes": {
+            "type": "integer",
+            "title": "Deleted Resumes"
+          },
+          "deleted_interviews": {
+            "type": "integer",
+            "title": "Deleted Interviews"
+          },
+          "deleted_files": {
+            "type": "integer",
+            "title": "Deleted Files"
+          },
+          "deleted_guests": {
+            "type": "integer",
+            "title": "Deleted Guests"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted_resumes",
+          "deleted_interviews",
+          "deleted_files",
+          "deleted_guests"
+        ],
+        "title": "RetentionRunResponse",
+        "description": "Summary counts returned by the scheduled retention purge endpoint."
       },
       "RoleOption": {
         "properties": {

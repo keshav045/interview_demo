@@ -54,6 +54,14 @@ interview_chatbot/
 
 Startup and `/readyz` check provider catalogs for the configured models. Provider cooldowns and circuit breakers are shared within each API process. The backend logs model, provider, latency, token usage, and finish reason. Account-tier confirmation is configured by the operator. See [V4 online development](../README.md#v4-online-development) for setup and the remaining release work.
 
+## Hosted Render & Multi-Provider Support
+
+- **Selectable online providers (`config.py`, `llm/online.py`, `llm/router.py`):** `ONLINE_PROVIDER` selects `groq` (default in `.env.example`), `nvidia` (`render.yaml` Blueprint default, sending `json_schema` `response_format`), `gemini`, or `openrouter`, with per-role `ONLINE_MODEL_*` overrides and configurable judge token/RAG budgets (`ONLINE_JUDGE_MAX_TOKENS`, `ONLINE_RAG_MAX_CHARS`).
+- **Deepgram STT/TTS & Hosted Controls (`services/cloud_stt.py`, `services/tts.py`, `api/v1/interviews.py`):** `STT_PROVIDER=deepgram` uses Deepgram `Nova-3` (`language=multi`, smart formatting, utterances, PII-filtered `keyterm` hints); `TTS_ENGINE=deepgram` synthesizes WAV audio via Deepgram `Aura-2` (`aura-2-thalia-en`, `<= 2000` chars) with browser fallback.
+- **Hosted deployment hardening (`render.yaml`, `docker/render.Dockerfile`, `requirements/hosted.txt`):** Lean Docker image omits local ML/WebRTC wheels (`faster-whisper`, `fastembed`, `pandas`, `livekit`) for 512 MB Render Free Web Services and binds `$PORT`. `normalize_database_url` converts `postgres://` to `postgresql://` with `pool_pre_ping=True`, `provider_meter.py` writes quota buckets to Postgres when non-SQLite, `ephemeral_storage=true` removes raw resume files after parsing, and `POST /api/v1/ops/retention` enables token-protected scheduled cleanup (`.github/workflows/retention-cron.yml`).
+- **Crash/sleep job recovery (`services/quota_jobs.py`, `services/job_worker.py`, `main.py`):** Startup calls `recover_interrupted_jobs` to re-queue stale running evaluation jobs and mark exhausted interviews cleanly; `POST /interviews/{id}/retry-evaluation` reclaims stale running locks (>60s) alongside failed jobs.
+- **Browser STT & conditional Live Voice (`api/v1/meta.py`, `InterviewRoomPage.tsx`):** `PrivacyInfoResponse` exposes `livekit_enabled` and `stt_provider`; the room hides `"Connect Live Voice"` when `LIVEKIT_ENABLED=false` and supports browser `SpeechRecognition` dictation when `STT_PROVIDER=browser`. See [docs/DEPLOY_RENDER.md](DEPLOY_RENDER.md).
+
 ## Phase 11 Local Free Stack & Telemetry Additions (Packages A, B, E)
 
 - **Role-Split Local Ollama Wiring (`config.py`, `llm/ollama.py`, `llm/router.py`, `api/v1/health.py`)**:

@@ -40,6 +40,8 @@ class PrivacyInfoResponse(BaseModel):
     tts_engine: str
     piper_available: bool
     tts_notice: str
+    livekit_enabled: bool = False
+    stt_provider: str = "local"
     max_upload_mb: int
     max_pdf_pages: int
     stored_data_summary: str
@@ -69,12 +71,31 @@ def get_privacy_info(settings: Settings = Depends(get_app_settings)) -> PrivacyI
     """Return runtime data retention and LLM cloud disclosure settings."""
     provider = settings.resolve_role_provider()
     is_local = settings.privacy_mode == "local"
+    stt_prov = settings.effective_stt_provider
+    stt_summary = (
+        "Audio answers are transcribed in-browser via SpeechRecognition; raw audio is not uploaded."
+        if stt_prov == "browser"
+        else (
+            "Voice recordings are sent to Deepgram Nova-3 for transcription."
+            if stt_prov == "deepgram"
+            else (
+                "Voice recordings are sent to Groq Whisper when cloud speech is used."
+                if stt_prov == "groq"
+                else "Voice recordings are transcribed locally and never sent off this host."
+            )
+        )
+    )
     cloud_summary = (
         "Local-only mode active: resume text, answers, and transcripts stay on this host and are never sent to remote cloud LLMs."
         if is_local
-        else "Cloud processing: resume excerpts and interview answers are sent to the configured AI provider. Voice recordings are sent to Groq when cloud speech is enabled. Direct contact details are redacted from resume text before extraction."
+        else f"Cloud processing ({provider}): redacted resume excerpts, questions, and submitted answers are sent to {provider}. {stt_summary} Direct email, phone, and URLs are redacted from resume text before cloud extraction."
     )
     tts_status = get_tts_mode(settings)
+    resume_storage_note = (
+        "Uploaded resume files are deleted immediately after parsing; extracted"
+        if settings.ephemeral_storage
+        else "Uploaded resume files,"
+    )
     return PrivacyInfoResponse(
         privacy_mode=settings.privacy_mode,
         cloud_consent_required=not is_local,
@@ -84,11 +105,13 @@ def get_privacy_info(settings: Settings = Depends(get_app_settings)) -> PrivacyI
         tts_engine=settings.tts_engine,
         piper_available=tts_status["available"] == "true" and tts_status["engine"] == "piper",
         tts_notice=tts_status["message"],
+        livekit_enabled=settings.livekit_enabled,
+        stt_provider=stt_prov,
         max_upload_mb=settings.max_upload_mb,
         max_pdf_pages=settings.max_pdf_pages,
         stored_data_summary=(
-            "Uploaded resume files, parsed profile JSON, question/answer transcripts, rubric scores, "
-            "and generated PDF reports are stored locally and auto-expired after "
+            f"{resume_storage_note} parsed profile JSON, question/answer transcripts, rubric scores, "
+            "and generated PDF reports are stored and auto-expired after "
             f"{settings.retention_days} days. Raw audio is deleted immediately after transcription unless opted in."
         ),
         cloud_transfer_summary=cloud_summary,

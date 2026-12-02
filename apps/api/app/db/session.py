@@ -5,7 +5,7 @@ from collections.abc import Generator
 from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import Settings, get_settings
+from app.config import Settings, get_settings, normalize_database_url
 from app.db import models  # noqa: F401
 from app.db.base import Base
 
@@ -15,14 +15,18 @@ _ENGINE_CACHE: dict[str, Engine] = {}
 def create_db_engine(settings: Settings | None = None) -> Engine:
     """Create or return a cached SQLAlchemy engine compatible with SQLite and Postgres."""
     cfg = settings or get_settings()
-    url = cfg.database_url
+    url = normalize_database_url(cfg.database_url)
     if url in _ENGINE_CACHE and url != "sqlite:///:memory:":
         return _ENGINE_CACHE[url]
 
     connect_args: dict[str, object] = {}
+    engine_kwargs: dict[str, object] = {"future": True}
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
-    engine = create_engine(url, connect_args=connect_args, future=True)
+    else:
+        engine_kwargs["pool_pre_ping"] = True
+        engine_kwargs["pool_recycle"] = 300
+    engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
 
     if url.startswith("sqlite"):
 

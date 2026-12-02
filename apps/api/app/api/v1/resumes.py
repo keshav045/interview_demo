@@ -87,13 +87,17 @@ async def upload_resume(
     except LLMError:
         stored_path.unlink(missing_ok=True)
         raise
+    persisted_file_path = str(stored_path)
+    if settings.ephemeral_storage:
+        stored_path.unlink(missing_ok=True)
+        persisted_file_path = ""
     text_hash = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
     now = datetime.now(timezone.utc)
 
     resume = Resume(
         user_id=current_user.id,
         filename=Path(filename).name[:255],
-        file_path=str(stored_path),
+        file_path=persisted_file_path,
         raw_text_hash=text_hash,
         cleaned_text=cleaned,
         profile_json=profile.model_dump(),
@@ -181,7 +185,8 @@ def delete_resume(
     if resume.user_id != current_user.id:
         raise AppError(403, "FORBIDDEN", "You do not have access to this resume.")
 
-    Path(resume.file_path).unlink(missing_ok=True)
+    if resume.file_path:
+        Path(resume.file_path).unlink(missing_ok=True)
     deleted_interviews = 0
     if cascade:
         linked = list(db.scalars(select(Interview).where(Interview.resume_id == resume.id)))
