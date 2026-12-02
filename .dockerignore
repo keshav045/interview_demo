@@ -17,8 +17,6 @@ models
 checkpoints
 runs
 results
-research
-apps/demo
 apps/web/node_modules
 apps/web/dist
 tests

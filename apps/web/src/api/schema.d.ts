@@ -33,7 +33,7 @@ export interface paths {
         };
         /**
          * Readyz
-         * @description Verify database connectivity, Ollama reachability, and required model presence.
+         * @description Verify database connectivity and configured LLM availability.
          */
         get: operations["readyz_api_v1_readyz_get"];
         put?: never;
@@ -182,6 +182,23 @@ export interface paths {
          */
         put: operations["update_resume_profile_api_v1_resumes__resume_id__profile_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/interviews/{interview_id}/retry-evaluation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Evaluation */
+        post: operations["retry_evaluation_api_v1_interviews__interview_id__retry_evaluation_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -416,6 +433,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/interviews/{interview_id}/voice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Connect Voice */
+        post: operations["connect_voice_api_v1_interviews__interview_id__voice_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -445,7 +479,7 @@ export interface paths {
         };
         /**
          * Readyz
-         * @description Verify database connectivity, Ollama reachability, and required model presence.
+         * @description Verify database connectivity and configured LLM availability.
          */
         get: operations["readyz_readyz_get"];
         put?: never;
@@ -506,6 +540,23 @@ export interface components {
             question_id: string;
             /** Transcript */
             transcript: string;
+            /** Raw Transcript */
+            raw_transcript?: string | null;
+            /**
+             * Requires Confirmation
+             * @default false
+             */
+            requires_confirmation: boolean;
+            /**
+             * Verification Used
+             * @default false
+             */
+            verification_used: boolean;
+            /**
+             * Quality Flags
+             * @default []
+             */
+            quality_flags: string[];
             delivery_metrics?: components["schemas"]["DeliveryMetrics"] | null;
             /** Stt Engine */
             stt_engine: string;
@@ -552,6 +603,11 @@ export interface components {
         Body_upload_resume_api_v1_resumes_post: {
             /** File */
             file: string;
+            /**
+             * Cloud Consent
+             * @default false
+             */
+            cloud_consent: boolean;
         };
         /**
          * DeleteAccountResponse
@@ -753,6 +809,8 @@ export interface components {
             status: string;
             progress: components["schemas"]["InterviewProgress"];
             current_question?: components["schemas"]["QuestionOut"] | null;
+            /** Preparation Message */
+            preparation_message?: string | null;
             /**
              * Questions
              * @default []
@@ -798,6 +856,8 @@ export interface components {
              * @enum {string}
              */
             privacy_mode: "local" | "cloud";
+            /** Cloud Consent Required */
+            cloud_consent_required: boolean;
             /** Llm Provider */
             llm_provider: string;
             /** Retention Days */
@@ -898,6 +958,12 @@ export interface components {
             relevance: number;
             /** Confidence */
             confidence?: number | null;
+            /** Correctness */
+            correctness?: number | null;
+            /** Concept Coverage */
+            concept_coverage?: number | null;
+            /** Practical Understanding */
+            practical_understanding?: number | null;
         };
         /**
          * ReportMeta
@@ -1035,6 +1101,16 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * Reference Ids
+             * @default []
+             */
+            reference_ids: string[];
+            /**
+             * Factual Errors
+             * @default []
+             */
+            factual_errors: string[];
+            /**
              * Strengths
              * @default []
              */
@@ -1066,6 +1142,12 @@ export interface components {
             depth: number;
             /** Relevance */
             relevance: number;
+            /** Correctness */
+            correctness?: number | null;
+            /** Concept Coverage */
+            concept_coverage?: number | null;
+            /** Practical Understanding */
+            practical_understanding?: number | null;
             /** Confidence */
             confidence?: number | null;
         };
@@ -1212,6 +1294,17 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VoiceConnection */
+        VoiceConnection: {
+            /** Url */
+            url: string;
+            /** Token */
+            token: string;
+            /** Question Id */
+            question_id: string;
+            /** Worker Identity */
+            worker_identity: string;
         };
     };
     responses: never;
@@ -1489,6 +1582,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResumeDetailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_evaluation_api_v1_interviews__interview_id__retry_evaluation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                interview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -1902,6 +2028,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DevMetricsResponse"];
+                };
+            };
+        };
+    };
+    connect_voice_api_v1_interviews__interview_id__voice_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                interview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceConnection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -8,6 +8,7 @@ from app.db.session import check_database_ready
 from app.deps import get_app_settings
 from app.llm.base import LLMError
 from app.llm.ollama import check_ollama_models
+from app.llm.online import check_online_models
 from app.schemas.common import HealthResponse, ReadyResponse
 
 router = APIRouter(tags=["health"])
@@ -16,6 +17,9 @@ router = APIRouter(tags=["health"])
 def _check_llm_provider_ready(settings: Settings) -> str:
     """Verify configured LLM providers for privacy compliance, reachability, and pulled models."""
     settings.validate_llm_privacy()
+    if settings.llm_mode == "online":
+        check_online_models(settings)
+        return "groq"
 
     interviewer_prov = settings.resolve_role_provider("interviewer")
     judge_prov = settings.resolve_role_provider("judge")
@@ -63,7 +67,7 @@ def healthz(settings: Settings = Depends(get_app_settings)) -> HealthResponse:
 
 @router.get("/readyz", response_model=ReadyResponse)
 def readyz(settings: Settings = Depends(get_app_settings)) -> ReadyResponse:
-    """Verify database connectivity, Ollama reachability, and required model presence."""
+    """Verify database connectivity and configured LLM availability."""
     try:
         check_database_ready(settings)
     except Exception as exc:
@@ -73,7 +77,7 @@ def readyz(settings: Settings = Depends(get_app_settings)) -> ReadyResponse:
         provider_status = _check_llm_provider_ready(settings)
     except (ValueError, LLMError) as exc:
         msg = str(exc)
-        code = "LLM_MODEL_MISSING" if "Missing Ollama model" in msg else "LLM_UNAVAILABLE"
+        code = "LLM_MODEL_MISSING" if msg.startswith("Missing ") else "LLM_UNAVAILABLE"
         raise AppError(503, code, msg) from exc
 
     return ReadyResponse(

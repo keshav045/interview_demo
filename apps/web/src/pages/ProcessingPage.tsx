@@ -26,8 +26,8 @@ export function ProcessingPage() {
       <span className="badge badge-info">Building Report</span>
       <h1 style={{ margin: "0.65rem 0 0.5rem" }}>Evaluating your interview responses</h1>
       <p className="muted">
-        Running multi-pass rubric consensus, checking verbatim answer evidence quotes, and rendering
-        your PDF coaching report.
+        {pollQuery.data && !pollQuery.data.ready ? pollQuery.data.pending.message :
+          "Checking answer evidence, scoring your responses, and preparing your PDF coaching report."}
       </p>
 
       <div className="progress-track" style={{ margin: "1rem 0" }}>
@@ -35,9 +35,12 @@ export function ProcessingPage() {
       </div>
 
       <ErrorBanner error={pollQuery.error} onRetry={() => void pollQuery.refetch()} />
+      {pollQuery.error ? <button type="button" className="btn btn-secondary" onClick={() => {
+        void api.retryEvaluation(interviewId).then(() => pollQuery.refetch()).catch(() => pollQuery.refetch());
+      }}>Retry saved evaluation</button> : null}
 
       <ul style={{ paddingLeft: "1.2rem", margin: 0 }}>
-        <li>Computing rubric clarity, depth, and relevance medians</li>
+        <li>Evaluating technical correctness, depth, coverage, relevance, practical understanding, and clarity</li>
         <li>Checking required skills coverage against role profile</li>
         <li>Building linked strengths, gaps, and 7-day action plan</li>
       </ul>

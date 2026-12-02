@@ -34,7 +34,7 @@
           "health"
         ],
         "summary": "Readyz",
-        "description": "Verify database connectivity, Ollama reachability, and required model presence.",
+        "description": "Verify database connectivity and configured LLM availability.",
         "operationId": "readyz_api_v1_readyz_get",
         "responses": {
           "200": {
@@ -377,6 +377,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResumeDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/interviews/{interview_id}/retry-evaluation": {
+      "post": {
+        "tags": [
+          "interviews"
+        ],
+        "summary": "Retry Evaluation",
+        "operationId": "retry_evaluation_api_v1_interviews__interview_id__retry_evaluation_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "interview_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Interview Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Retry Evaluation Api V1 Interviews  Interview Id  Retry Evaluation Post"
                 }
               }
             }
@@ -1012,6 +1061,53 @@
         }
       }
     },
+    "/api/v1/interviews/{interview_id}/voice": {
+      "post": {
+        "tags": [
+          "voice"
+        ],
+        "summary": "Connect Voice",
+        "operationId": "connect_voice_api_v1_interviews__interview_id__voice_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "interview_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Interview Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceConnection"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -1040,7 +1136,7 @@
           "health"
         ],
         "summary": "Readyz",
-        "description": "Verify database connectivity, Ollama reachability, and required model presence.",
+        "description": "Verify database connectivity and configured LLM availability.",
         "operationId": "readyz_readyz_get",
         "responses": {
           "200": {
@@ -1183,6 +1279,35 @@
             "type": "string",
             "title": "Transcript"
           },
+          "raw_transcript": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Transcript"
+          },
+          "requires_confirmation": {
+            "type": "boolean",
+            "title": "Requires Confirmation",
+            "default": false
+          },
+          "verification_used": {
+            "type": "boolean",
+            "title": "Verification Used",
+            "default": false
+          },
+          "quality_flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Quality Flags",
+            "default": []
+          },
           "delivery_metrics": {
             "anyOf": [
               {
@@ -1303,6 +1428,11 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File"
+          },
+          "cloud_consent": {
+            "type": "boolean",
+            "title": "Cloud Consent",
+            "default": false
           }
         },
         "type": "object",
@@ -1755,6 +1885,17 @@
               }
             ]
           },
+          "preparation_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preparation Message"
+          },
           "questions": {
             "items": {
               "$ref": "#/components/schemas/QuestionOut"
@@ -1844,6 +1985,10 @@
             ],
             "title": "Privacy Mode"
           },
+          "cloud_consent_required": {
+            "type": "boolean",
+            "title": "Cloud Consent Required"
+          },
           "llm_provider": {
             "type": "string",
             "title": "Llm Provider"
@@ -1888,6 +2033,7 @@
         "type": "object",
         "required": [
           "privacy_mode",
+          "cloud_consent_required",
           "llm_provider",
           "retention_days",
           "show_live_feedback",
@@ -2075,6 +2221,45 @@
               }
             ],
             "title": "Confidence"
+          },
+          "correctness": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correctness"
+          },
+          "concept_coverage": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concept Coverage"
+          },
+          "practical_understanding": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practical Understanding"
           }
         },
         "type": "object",
@@ -2346,6 +2531,22 @@
             "title": "Evidence",
             "default": {}
           },
+          "reference_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reference Ids",
+            "default": []
+          },
+          "factual_errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Factual Errors",
+            "default": []
+          },
           "strengths": {
             "items": {
               "type": "string"
@@ -2396,20 +2597,59 @@
           "clarity": {
             "type": "integer",
             "maximum": 5.0,
-            "minimum": 1.0,
+            "minimum": 0.0,
             "title": "Clarity"
           },
           "depth": {
             "type": "integer",
             "maximum": 5.0,
-            "minimum": 1.0,
+            "minimum": 0.0,
             "title": "Depth"
           },
           "relevance": {
             "type": "integer",
             "maximum": 5.0,
-            "minimum": 1.0,
+            "minimum": 0.0,
             "title": "Relevance"
+          },
+          "correctness": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correctness"
+          },
+          "concept_coverage": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concept Coverage"
+          },
+          "practical_understanding": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practical Understanding"
           },
           "confidence": {
             "anyOf": [
@@ -2742,6 +2982,34 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VoiceConnection": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "worker_identity": {
+            "type": "string",
+            "title": "Worker Identity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "token",
+          "question_id",
+          "worker_identity"
+        ],
+        "title": "VoiceConnection"
       }
     },
     "securitySchemes": {

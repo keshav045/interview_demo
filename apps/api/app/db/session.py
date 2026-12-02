@@ -45,6 +45,19 @@ def create_session_factory(engine: Engine) -> sessionmaker[Session]:
 def _ensure_additive_columns(engine: Engine) -> None:
     """Apply backward-compatible additive columns on existing pre-Phase-11 databases."""
     inspector = inspect(engine)
+    additions = {
+        "resumes": {"cloud_consent_at": "TIMESTAMP", "cloud_consent_provider": "VARCHAR(64)"},
+        "answers": {"raw_transcript": "TEXT", "confirmed_transcript": "TEXT"},
+        "scores": {"correctness": "FLOAT", "concept_coverage": "FLOAT", "practical_understanding": "FLOAT"},
+    }
+    for table, columns in additions.items():
+        if table not in inspector.get_table_names():
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table)}
+        with engine.begin() as conn:
+            for name, sql_type in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
     if "scores" not in inspector.get_table_names():
         return
     cols = {col["name"] for col in inspector.get_columns("scores")}

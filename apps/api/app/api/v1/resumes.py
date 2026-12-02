@@ -4,7 +4,8 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from app.core.rate_limit import get_upload_limit, limiter
 from app.core.timing import stage_timer
 from app.db.models import AuditEvent, Interview, Resume, User
 from app.deps import get_app_settings, get_current_user, get_db_session
+from app.llm.base import LLMError
 from app.llm.router import build_llm_router
 from app.schemas.resume import ResumeDetailResponse, ResumeProfile
 from app.services.resume_extractor import compute_parse_confidence, extract_resume_profile
@@ -47,13 +49,21 @@ def _build_detail_response(resume: Resume) -> ResumeDetailResponse:
 async def upload_resume(
     request: Request,
     file: UploadFile = File(...),
+    cloud_consent: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
 ) -> ResumeDetailResponse:
     """Upload PDF/DOCX resume, extract structured profile, and persist to DB."""
     del request
-    with stage_timer("upload", provider=settings.resolve_role_provider("interviewer")):
+    if settings.privacy_mode == "cloud" and not cloud_consent:
+        raise AppError(
+            422,
+            "CLOUD_CONSENT_REQUIRED",
+            "Confirm cloud processing before uploading a resume in cloud mode.",
+        )
+    role = "fast" if settings.llm_mode == "online" else "interviewer"
+    with stage_timer("upload", provider=settings.resolve_role_provider(role)):
         content = await file.read()
         filename = file.filename or "resume.pdf"
         stored_path, file_type = validate_and_store_upload(filename, content, settings=settings)
@@ -71,8 +81,12 @@ async def upload_resume(
             stored_path.unlink(missing_ok=True)
             raise
 
-    router_llm = build_llm_router(settings, role="interviewer")
-    profile = extract_resume_profile(cleaned, router_llm, settings=settings)
+    router_llm = build_llm_router(settings, role=role)
+    try:
+        profile = await run_in_threadpool(extract_resume_profile, cleaned, router_llm, settings=settings)
+    except LLMError:
+        stored_path.unlink(missing_ok=True)
+        raise
     text_hash = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
     now = datetime.now(timezone.utc)
 
@@ -85,6 +99,8 @@ async def upload_resume(
         profile_json=profile.model_dump(),
         parse_confidence=profile.parse_confidence,
         delete_after=now + timedelta(days=settings.retention_days),
+        cloud_consent_at=now if cloud_consent else None,
+        cloud_consent_provider=settings.resolve_role_provider(role) if cloud_consent else None,
     )
     db.add(resume)
     db.flush()
@@ -92,7 +108,12 @@ async def upload_resume(
         AuditEvent(
             user_id=current_user.id,
             event="resume_uploaded",
-            meta_json={"resume_id": resume.id, "file_type": file_type},
+            meta_json={
+                "resume_id": resume.id,
+                "file_type": file_type,
+                "cloud_consent": cloud_consent,
+                "llm_provider": settings.resolve_role_provider(role),
+            },
         )
     )
     db.commit()

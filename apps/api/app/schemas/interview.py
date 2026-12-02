@@ -105,6 +105,7 @@ class InterviewStatusResponse(BaseModel):
     status: str
     progress: InterviewProgress
     current_question: Optional[QuestionOut] = None
+    preparation_message: str | None = None
     questions: list[QuestionOut] = []
     started_at: datetime
     ended_at: Optional[datetime] = None

@@ -12,6 +12,10 @@ class AudioTranscriptResponse(BaseModel):
 
     question_id: str
     transcript: str
+    raw_transcript: str | None = None
+    requires_confirmation: bool = False
+    verification_used: bool = False
+    quality_flags: list[str] = []
     delivery_metrics: Optional[DeliveryMetrics] = None
     stt_engine: str
     language: Optional[str] = None

@@ -18,6 +18,10 @@ export function NewInterviewPage() {
     queryKey: ["roles"],
     queryFn: () => api.getRoles(),
   });
+  const privacyQuery = useQuery({
+    queryKey: ["privacy-info"],
+    queryFn: () => api.getPrivacyInfo(),
+  });
 
   const [dragging, setDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
@@ -26,6 +30,7 @@ export function NewInterviewPage() {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [saveMessage, setSaveMessage] = useState<string>("");
+  const [cloudConsent, setCloudConsent] = useState(false);
 
   const [resumeDetail, setResumeDetail] = useState<ResumeDetailResponse | null>(null);
   const [skillsText, setSkillsText] = useState("");
@@ -48,12 +53,16 @@ export function NewInterviewPage() {
   const selectedRole = rolesQuery.data?.roles.find((r) => r.id === role);
 
   async function processFile(file: File) {
+    if (privacyQuery.data?.cloud_consent_required && !cloudConsent) {
+      setError(new Error("Confirm cloud processing before uploading your resume."));
+      return;
+    }
     setError(null);
     setSaveMessage("");
     setUploading(true);
     setUploadProgress(10);
     try {
-      const res = await api.uploadResume(file, (pct) => setUploadProgress(pct));
+      const res = await api.uploadResume(file, cloudConsent, (pct) => setUploadProgress(pct));
       setUploadProgress(100);
       setResumeDetail(res);
       setSkillsText((res.profile.skills || []).join(", "));
@@ -146,6 +155,21 @@ export function NewInterviewPage() {
 
       <section className="card" aria-labelledby="upload-heading">
         <h2 id="upload-heading" style={{ marginTop: 0 }}>1. Upload Your Resume (PDF or DOCX)</h2>
+        {privacyQuery.data?.cloud_consent_required ? (
+          <div className="banner banner-info" style={{ marginBottom: "0.9rem" }}>
+            <label style={{ display: "flex", alignItems: "flex-start", gap: "0.55rem" }}>
+              <input
+                type="checkbox"
+                checked={cloudConsent}
+                onChange={(event) => setCloudConsent(event.target.checked)}
+              />
+              <span>
+                I consent to sending redacted résumé content and interview text to the configured
+                cloud AI provider for this practice interview. {privacyQuery.data.cloud_transfer_summary}
+              </span>
+            </label>
+          </div>
+        ) : null}
         <div
           className={`dropzone ${dragging ? "dragging" : ""}`}
           onDragOver={(e) => {

@@ -6,7 +6,6 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse
 
-from dotenv import load_dotenv
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -20,6 +19,15 @@ _DEFAULT_PLACEHOLDER_SECRETS = {
 
 _SINGLE_LABEL_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _VALID_PROVIDERS = {"mock", "ollama", "openai_compat"}
+ONLINE_ROLES = ("interviewer", "judge", "fast")
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+_ONLINE_MODELS = {
+    "interviewer": "qwen/qwen3.8-27b",
+    "judge": "openai/gpt-oss-120b",
+    "fast": "openai/gpt-oss-20b",
+}
+_FREE_OPENROUTER_MODEL = re.compile(r"[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*:free", re.I)
 
 
 def is_safe_local_or_private_host(host: str) -> bool:
@@ -87,6 +95,13 @@ class Settings(BaseSettings):
     env: Literal["dev", "prod"] = "dev"
     database_url: str = "sqlite:///./interviewx.db"
 
+    llm_mode: Literal["legacy", "online"] = "legacy"
+    allow_paid_models: Literal[False] = False
+    groq_api_key: str = ""
+    groq_free_tier_confirmed: bool = False
+    openrouter_api_key: str = ""
+    backup_model: str = ""
+
     llm_provider: Literal["mock", "ollama", "openai_compat"] = "mock"
     llm_base_url: str = ""
     llm_api_key: str = ""
@@ -138,7 +153,7 @@ class Settings(BaseSettings):
     stt_device: str = "cpu"
     stt_compute: str = "int8"
     stt_initial_prompt: str = ""
-    tts_engine: Literal["browser", "piper", "edge-tts"] = "browser"
+    tts_engine: Literal["browser", "piper", "edge-tts", "groq"] = "browser"
     piper_bin: str = "piper"
     piper_model: str = ""
     enable_code_executor: bool = False
@@ -149,6 +164,29 @@ class Settings(BaseSettings):
     langfuse_host: str = ""
 
     storage_dir: str = "./storage"
+    livekit_enabled: bool = False
+    livekit_url: str = "ws://127.0.0.1:7880"
+    livekit_api_key: str = "devkey"
+    livekit_api_secret: str = ""
+    voice_api_url: str = "http://127.0.0.1:8001"
+    stt_provider: Literal["auto", "local", "groq"] = "auto"
+    stt_fast_model: Literal["whisper-large-v3-turbo"] = "whisper-large-v3-turbo"
+    stt_verify_model: Literal["whisper-large-v3"] = "whisper-large-v3"
+    stt_verify_uncertain: bool = True
+    stt_timeout_s: float = 45.0
+    enable_trusted_rag: bool = True
+    rag_top_k: int = 4
+    rag_backend: Literal["lightweight", "neural"] = "lightweight"
+    quota_requests_minute: int = 30
+    quota_requests_day: int = 1000
+    quota_tokens_minute: int = 8000
+    quota_tokens_day: int = 200000
+
+    @property
+    def effective_stt_provider(self) -> str:
+        if self.stt_provider != "auto":
+            return self.stt_provider
+        return "groq" if self.llm_mode == "online" else "local"
 
     @field_validator("env", mode="before")
     @classmethod
@@ -189,6 +227,8 @@ class Settings(BaseSettings):
 
     def resolve_role_provider(self, role: str = "interviewer") -> str:
         """Return effective provider name for 'interviewer' or 'judge'."""
+        if self.llm_mode == "online":
+            return "groq"
         if role == "judge" and self.llm_provider_judge:
             return self.llm_provider_judge
         return self.llm_provider
@@ -196,6 +236,8 @@ class Settings(BaseSettings):
     def resolve_role_base_url(self, role: str = "interviewer") -> str:
         """Return effective base URL for role, defaulting Ollama to local port 11434."""
         prov = self.resolve_role_provider(role)
+        if prov == "groq":
+            return GROQ_BASE_URL
         raw = self.llm_base_url_judge if (role == "judge" and self.llm_base_url_judge) else self.llm_base_url
         if not raw and prov == "ollama":
             return "http://localhost:11434"
@@ -203,6 +245,8 @@ class Settings(BaseSettings):
 
     def resolve_role_api_key(self, role: str = "interviewer") -> str:
         """Return effective API key for 'interviewer' or 'judge'."""
+        if self.llm_mode == "online":
+            return self.groq_api_key.strip()
         if role == "judge" and self.llm_api_key_judge:
             return self.llm_api_key_judge
         return self.llm_api_key
@@ -210,6 +254,8 @@ class Settings(BaseSettings):
     def resolve_role_model(self, role: str = "interviewer") -> str:
         """Return configured model tag for 'interviewer' or 'judge'."""
         prov = self.resolve_role_provider(role)
+        if prov == "groq":
+            return _ONLINE_MODELS[role]
         if role == "judge":
             chosen = self.llm_model_judge or self.llm_model_interviewer
         else:
@@ -248,7 +294,9 @@ class Settings(BaseSettings):
         parse_local_llm_hosts(self.local_llm_hosts)
         if self.privacy_mode != "local":
             return
-        if self.tts_engine == "edge-tts":
+        if self.effective_stt_provider == "groq":
+            raise ValueError("Cloud speech requires PRIVACY_MODE=cloud")
+        if self.tts_engine in {"edge-tts", "groq"}:
             raise ValueError(
                 "PRIVACY_MODE=local forbids online edge-tts; use piper or browser SpeechSynthesis."
             )
@@ -270,8 +318,34 @@ class Settings(BaseSettings):
                     "PRIVACY_MODE=local forbids non-local fallback LLM endpoints"
                 )
 
+    @field_validator("allow_paid_models", mode="before")
+    @classmethod
+    def _reject_paid_models(cls, value: object) -> bool:
+        if value is False or (isinstance(value, str) and value.strip().lower() == "false"):
+            return False
+        raise ValueError("ALLOW_PAID_MODELS must be false")
+
+    def validate_online_llm(self) -> None:
+        """Require a Free tier Groq account and a concrete, optional OpenRouter free route."""
+        if self.llm_mode != "online":
+            return
+        if self.privacy_mode != "cloud":
+            raise ValueError("LLM_MODE=online requires PRIVACY_MODE=cloud")
+        if not self.groq_api_key.strip() or not self.groq_free_tier_confirmed:
+            raise ValueError("Set GROQ_API_KEY and confirm the Groq organization is on the Free tier")
+        if self.allow_mock_fallback or self.llm_fallback_provider or self.llm_fallback_model:
+            raise ValueError("Online mode accepts only BACKUP_MODEL as a fallback")
+        if self.enable_topic_coverage:
+            raise ValueError("Online mode cannot use the existing Ollama topic coverage integration")
+        backup = self.backup_model.strip()
+        if backup and not _FREE_OPENROUTER_MODEL.fullmatch(backup):
+            raise ValueError("BACKUP_MODEL must be an explicit OpenRouter model ID ending in :free")
+        if backup and not self.openrouter_api_key.strip():
+            raise ValueError("BACKUP_MODEL requires OPENROUTER_API_KEY")
+
     def validate_runtime(self) -> None:
         """Enforce strict production safety checks at application startup."""
+        self.validate_online_llm()
         self.validate_llm_privacy()
         if not self.is_prod:
             return
@@ -295,5 +369,4 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     """Load .env and return a cached Settings instance."""
-    load_dotenv()
     return Settings()

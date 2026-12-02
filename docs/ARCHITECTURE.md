@@ -1,4 +1,4 @@
-# InterviewX Architecture (Phases 0-11 Local Stack Architecture)
+# InterviewX Architecture
 
 **InterviewX** is a resume-based AI technical interview and evaluation platform.
 
@@ -36,7 +36,6 @@ interview_chatbot/
     src/pages/             # Landing, NewInterview, InterviewRoom, Processing, Report, History, Settings
     src/components/        # Layout, ErrorBanner
     src/styles/            # Responsive CSS with accessibility focus & mobile rules
-  apps/demo/               # Frozen legacy Streamlit demo
   docs/
     openapi.json           # Exported FastAPI OpenAPI schema driving TS client generation
     SECURITY_CHECKLIST.md  # Section 15 security, privacy, ethics, and audit log
@@ -46,9 +45,14 @@ interview_chatbot/
     resume_eval/           # 10-resume extraction corpus and recall runner
     judge_eval/            # 45-pair calibration dataset, run_eval.py, report.md
     voice_eval/            # 5-recording speech benchmark measuring CPU RTF
-  research/                # Archived CodeMentor AI research artifacts
   tests/                   # unit/, integration/, security/, e2e/ (Playwright)
 ```
+
+## V4 online provider routing
+
+`LLM_MODE=online` runs through the existing `LLMRouter`. Resume extraction uses Groq GPT-OSS 20B, planning and follow-ups use Groq Qwen 3.8 27B, and scoring and coaching use Groq GPT-OSS 120B. An optional OpenRouter `:free` model can handle planning and follow-ups with zero-price routing filters. Groq receives the existing Pydantic JSON schemas, and responses still go through local validation.
+
+Startup and `/readyz` check provider catalogs for the configured models. Provider cooldowns and circuit breakers are shared within each API process. The backend logs model, provider, latency, token usage, and finish reason. Account-tier confirmation is configured by the operator. See [V4 online development](../README.md#v4-online-development) for setup and the remaining release work.
 
 ## Phase 11 Local Free Stack & Telemetry Additions (Packages A, B, E)
 

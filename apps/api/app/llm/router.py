@@ -2,6 +2,7 @@
 
 import time
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -12,6 +13,7 @@ from app.core.observability import emit_llm_observability_span
 from app.llm.base import (
     LLMError,
     LLMProvider,
+    LLMQuotaError,
     LLMResult,
     LLMRetryableError,
     LLMUnavailableError,
@@ -19,6 +21,7 @@ from app.llm.base import (
 )
 from app.llm.mock import MockProvider
 from app.llm.ollama import OllamaProvider
+from app.llm.online import OnlineChatProvider, get_online_provider
 from app.llm.openai_compat import OpenAICompatProvider
 
 logger = get_logger("app.llm.router")
@@ -122,6 +125,14 @@ class LLMRouter:
             reraise=True,
         ):
             with attempt:
+                if self.settings is not None and self.settings.llm_mode == "online":
+                    from app.services.provider_meter import metered_call
+                    return metered_call(
+                        self.settings, str(getattr(provider, "provider_name", "unknown")),
+                        str(getattr(provider, "model", "unknown")), messages, json_schema, max_tokens,
+                        lambda: provider.generate(messages, json_schema=json_schema, temperature=temperature,
+                                                  max_tokens=max_tokens, timeout_s=timeout_s),
+                    )
                 return provider.generate(
                     messages,
                     json_schema=json_schema,
@@ -165,6 +176,8 @@ class LLMRouter:
                     prompt_chars=prompt_chars,
                     response_chars=len(result.text),
                     latency_ms=result.latency_ms,
+                    total_tokens=result.usage.get("total_tokens"),
+                    finish_reason=result.finish_reason,
                     used_fallback=False,
                 )
                 if self.settings is not None:
@@ -178,13 +191,16 @@ class LLMRouter:
                     )
                 return result
             except LLMError as exc:
-                self.circuit_breaker.record_failure()
+                if not isinstance(exc, LLMQuotaError):
+                    self.circuit_breaker.record_failure()
                 logger.warning(
                     "llm_primary_failed",
                     error_type=type(exc).__name__,
                     failures=self.circuit_breaker.consecutive_failures,
                 )
                 if self.fallback is None:
+                    if isinstance(exc, LLMQuotaError):
+                        raise
                     raise LLMUnavailableError(f"Primary LLM failed and no fallback is configured: {exc}") from exc
         else:
             logger.warning("llm_circuit_open", used_fallback=self.fallback is not None)
@@ -193,14 +209,17 @@ class LLMRouter:
 
         assert self.fallback is not None
         self._enforce_privacy(self.fallback, self.fallback_base_url)
-        fb_result = self._call_with_retry(
-            self.fallback,
-            messages,
-            json_schema=json_schema,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            timeout_s=effective_timeout,
-        )
+        try:
+            fb_result = self._call_with_retry(
+                self.fallback,
+                messages,
+                json_schema=json_schema,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout_s=effective_timeout,
+            )
+        except LLMError as exc:
+            raise LLMUnavailableError(f"Fallback LLM failed: {exc}") from exc
         self.last_provider = fb_result.provider
         self.last_model = fb_result.model
         logger.info(
@@ -210,6 +229,8 @@ class LLMRouter:
             prompt_chars=prompt_chars,
             response_chars=len(fb_result.text),
             latency_ms=fb_result.latency_ms,
+            total_tokens=fb_result.usage.get("total_tokens"),
+            finish_reason=fb_result.finish_reason,
             used_fallback=True,
         )
         if self.settings is not None:
@@ -264,6 +285,11 @@ def _build_provider_instance(
     raise ValueError(f"Unsupported LLM provider: {name}")
 
 
+@lru_cache(maxsize=16)
+def _online_circuit_breaker(provider: OnlineChatProvider) -> CircuitBreaker:
+    return CircuitBreaker()
+
+
 def build_llm_router(
     settings: Settings | None = None,
     *,
@@ -271,6 +297,27 @@ def build_llm_router(
 ) -> LLMRouter:
     """Create configured LLMRouter enforcing role splits and zero silent mock fallback."""
     cfg = settings or get_settings()
+    if cfg.llm_mode == "online":
+        cfg.validate_online_llm()
+        online_primary = get_online_provider(
+            "groq", cfg.resolve_role_api_key(role), cfg.resolve_role_model(role),
+        )
+        backup = cfg.backup_model.strip()
+        online_fallback = (
+            get_online_provider("openrouter", cfg.openrouter_api_key.strip(), backup)
+            if role == "interviewer" and backup
+            else None
+        )
+        return LLMRouter(
+            online_primary,
+            fallback=online_fallback,
+            privacy_mode=cfg.privacy_mode,
+            default_timeout_s=cfg.resolve_role_timeout(role),
+            retry_attempts=2,
+            circuit_breaker=_online_circuit_breaker(online_primary),
+            settings=cfg,
+        )
+
     primary_name = cfg.resolve_role_provider(role)
     primary, primary_url = _build_provider_instance(primary_name, cfg, role=role)
 

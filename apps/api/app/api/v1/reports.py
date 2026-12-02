@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.core.errors import AppError
-from app.db.models import Interview, Report, User
+from app.db.models import EvaluationJob, Interview, Report, User
 from app.deps import get_app_settings, get_current_user, get_db_session
 from app.schemas.report import ReportPayload, ReportPendingResponse
 from app.services.pdf_report import render_report_pdf
@@ -66,6 +66,12 @@ def get_interview_report(
 
     if interview.status == "scoring":
         pending = ReportPendingResponse(interview_id=interview.id, status="scoring")
+        paused = db.scalar(select(EvaluationJob).where(
+            EvaluationJob.interview_id == interview.id,
+            EvaluationJob.status == "queued", EvaluationJob.last_error_code.is_not(None),
+        ).order_by(EvaluationJob.available_at))
+        if paused is not None:
+            pending.message = f"Your answers are saved. Evaluation is paused and will retry after {paused.available_at.isoformat()} UTC. You can leave and return from History."
         return JSONResponse(status_code=202, content=pending.model_dump(mode="json"))
 
     payload, _ = build_and_store_report(db, interview_id=interview.id, settings=settings)

@@ -1,5 +1,5 @@
 ================================================================================
-CodeMentor AI (interview_chatbot) — Change History & Impact Log (history.txt)
+InterviewX (formerly CodeMentor AI) — Change History & Impact Log (history.txt)
 ================================================================================
 Purpose:
   Chronological record of every code, configuration, environment, and runtime
@@ -836,3 +836,147 @@ Scope: Addendum A Package I Compose host wiring, CI review, README/DEMO_SCRIPT r
   5. Package J (Nexus LiveKit client worker): not started (starts only after Package G passes against human ground truth).
 
 Affected Codebase Scope: docker-compose.yml, README.md, docs/DEMO_SCRIPT.md, gemini.md, and history.txt.
+
+--------------------------------------------------------------------------------
+[2026-12-02 01:09 +0530] V4 Online LLM Bootstrap and Live Groq Smoke
+Scope: InterviewX_AI_Online_Implementation_Plan.pdf online LLM foundation and first live text pipeline verification.
+
+1. Summary of Changes:
+- Added opt-in LLM_MODE=online routing with pinned Groq task models: openai/gpt-oss-20b for resume extraction, qwen/qwen3.8-27b for interview planning/follow-ups, and openai/gpt-oss-120b for judging/coaching.
+- Added Free-tier operator confirmation, ALLOW_PAID_MODELS=false enforcement, startup model-catalog checks, Groq structured-output payloads, Retry-After quota cooldowns, and an optional explicit OpenRouter :free interviewer fallback with zero-price provider filters.
+- Kept the API key only in the Git-ignored .env. The tracked .env.example contains a blank GROQ_API_KEY.
+- Removed redundant global dotenv loading that leaked runtime values into explicit test Settings instances.
+- Added synchronous provisional-judge stage timing and scripts/smoke_online.py, which uses anonymous synthetic content and a child process for clean Windows SQLite teardown.
+
+2. Measured Live Pipeline Smoke:
+- Command: venv\\Scripts\\python.exe scripts\\smoke_online.py
+- Provider/account: Groq Free tier, confirmed by the developer. Model catalog returned HTTP 200 with all three pinned model IDs present.
+- Data: one anonymous synthetic one-page technical profile, three planned questions, one submitted text answer, early finish, JUDGE_RUNS=1, no fallback, no mock content.
+- Results: resume extraction succeeded with openai/gpt-oss-20b; question planning/follow-up succeeded with qwen/qwen3.8-27b; provisional judging and report coaching succeeded with openai/gpt-oss-120b; report JSON and a 71,975-byte PDF were produced with used_mock=false.
+- Recorded stage timings: upload 330.29 ms, provisional judge 1,909.47 ms, report 4,502.82 ms. This is a live pipeline smoke test, not a scoring-quality result.
+
+3. Verification:
+- pytest tests/ with coverage gate: 82 passed, 86.25% coverage.
+- ruff check apps/api/app tests scripts/smoke_online.py: passed.
+- mypy apps/api/app: passed, 57 source files.
+- bandit -r apps/api/app -ll: no medium/high-severity issues.
+- Committed OpenAPI document matches the generated schema.
+- Full ruff check . remains unclean because the pre-existing untracked groundtruth/*.py files contain 18 formatting/lint findings. Those user files were preserved unchanged.
+
+Remaining V4 work at the time of this entry: persistent quota reservations and usage ledger, resumable evaluation jobs, explicit cloud-transfer consent UI/API, Groq Whisper transcription, LiveKit turn orchestration, trusted-reference hybrid retrieval, and human-reviewed quality benchmarks. Subsequent entries below supersede this status.
+
+--------------------------------------------------------------------------------
+[2026-12-02, Asia/Calcutta] V4 - Durable Online Interviews and Six-Dimension Evaluation
+Branch: v4-online-complete (working-tree implementation; this log does not imply a commit or release).
+
+1. Consent, persistence and schema:
+- Added explicit cloud-transfer consent to resume upload and the React upload flow; saved consent timestamp/provider on Resume.
+- Added separate raw/confirmed transcript fields on Answer and nullable correctness, concept_coverage, practical_understanding fields on Score.
+- Added ProviderQuotaBucket, ProviderUsage and EvaluationJob models. The application now defines 11 tables.
+- Added migration 0003_online_quota_jobs_consent and additive compatibility handling for existing development databases.
+- Added scripts/migrate.py; local launchers now migrate the repository-root configured database instead of accidentally using an apps/api-relative database.
+
+2. Quotas and durable jobs:
+- Added services/quota_jobs.py with atomic multi-window quota reservations, usage reconciliation, release handling, idempotent enqueue, lease claiming, bounded retries and completion.
+- Added services/provider_meter.py. Chat, speech and TTS reserve local capacity before dispatch; the shared local ledger is storage/provider-quota.db.
+- Speech accounting reserves audio seconds separately for Turbo and verification passes, using generic ledger counters with a speech-specific provider/task label.
+- Added services/job_worker.py and startup/shutdown wiring. Online answer submission saves the answer and evaluation job atomically before returning.
+- Quota exhaustion preserves work without consuming the normal failure retry allowance. Failed saved evaluation can be retried through an owner-checked endpoint and UI control.
+- These are conservative local counters; the provider's account limits remain authoritative. Account billing confirmation remains an operator responsibility.
+
+3. Interview flow and scoring:
+- Online answer acknowledgement no longer waits for full scoring. The browser polls for the next core question or a focused adaptive follow-up.
+- Added current-index/status and existing-follow-up guards so retries cannot duplicate questions, move sessions backward, or reopen a finished interview.
+- Reloading while a question is being prepared resumes polling; paused work displays a saved-answer message.
+- Added services/online_judge.py and prompt version judge-v4.1, with independent 0..5 scores for correctness, depth, relevance, concept coverage, practical understanding and clarity.
+- Weights: correctness 30%, depth 20%, relevance 15%, concept coverage 15%, practical understanding 10%, clarity 10%; applicable weights are renormalized when practical understanding is null.
+- Online technical scores exclude the delivery-confidence proxy. Concise correct answers are evaluated without the legacy minimum-word gate.
+- Validate exact answer-evidence substrings and retrieved source IDs, with one bounded semantic repair before failure. Missing/uncertain reference support is marked requires_review.
+- Extended web/PDF reports with the six technical dimensions, reference sources, factual issues and review notices. Coaching remains tied to question/skill evidence.
+
+4. Updated live text pipeline smoke:
+- Anonymous synthetic resume, three planned questions, one confirmed text answer, early finish; no mock or evaluator substitution.
+- Models: GPT-OSS 20B extraction, Qwen3.8-27B planning (one schema repair), GPT-OSS 120B scoring/coaching.
+- Answer acknowledgement: 32.89 ms; judging stage: 3,300.03 ms; report stage: 4,943.47 ms.
+- Generated report JSON and an 81,382-byte PDF with used_mock=false. This is pipeline verification, not measured scoring accuracy.
+
+--------------------------------------------------------------------------------
+[2026-12-02, Asia/Calcutta] V4 - Groq Speech, Local LiveKit and Neural Retrieval
+
+1. Speech recognition and transcript review:
+- Added services/cloud_stt.py: Groq Whisper Large V3 Turbo, selective Large V3 verification, sanitized technical glossary, timestamps, quality signals, typed failures and provider cooldowns.
+- STT_PROVIDER=auto chooses Groq in online mode while preserving local faster-whisper compatibility.
+- Audio responses expose raw transcript, requires_confirmation, verification_used and quality flags. Candidate corrections are saved separately as the confirmed answer.
+- Raw audio remains deleted by default. Original audio delivery metrics survive transcript edits.
+- A generated non-personal WAV was transcribed successfully by Groq Turbo; the direct STT smoke reported real-time factor 0.1118. This is synthetic pipeline evidence, not a real-microphone WER result.
+
+2. Docker and real-time transport:
+- The owner chose a local Docker setup. Installed Docker Desktop 4.101.0 and verified its Linux engine was available.
+- Added docker/livekit.compose.yml using LiveKit server v1.13.11 with loopback-only port mappings and a local advertised address.
+- Added scripts/start_realtime.ps1: API port 8001, web port 5174, LiveKit 7880/7881 TCP and 7882 UDP; optional -NeuralRetrieval prepares/enables neural models.
+- Added api/v1/voice.py and services/realtime_voice.py: owner/consent checks, microphone-only candidate grants, 15-minute room tokens and an in-process bridge to the existing authenticated audio API.
+- Added Connect Live Voice, connection/listening/transcribing states, transcript review and question-playback interruption in the browser.
+- Endpointing currently uses bounded 16kHz PCM, energy detection, 200ms pre-roll, approximately 1.2s silence and a 175s bound. It is not a Silero/neural VAD implementation.
+- scripts/smoke_realtime.py verified a real WebRTC microphone track through Groq and back over the LiveKit data channel; raw audio was not retained, and the smoke account/interview/resume were deleted afterward.
+- Each connection handles one utterance. Continuous streaming conversation, real-microphone interruption reliability and production TLS/TURN deployment remain pending.
+
+3. Trusted-reference retrieval:
+- Added the separate versioned authored corpus data/knowledge_base/v1.yaml and services/trusted_retrieval.py: stable IDs, structure-aware chunks, BM25, dense/reranker interfaces, RRF and retrieval metrics.
+- Added a dependency-free lightweight hashing/overlap backend for deterministic local operation.
+- Added services/neural_retrieval.py and FastEmbed 0.9.1: BGE-small-en-v1.5 embeddings and Xenova/ms-marco-MiniLM-L-6-v2 cross-encoder, running on CPU with two threads, bounded batches and serialized inference.
+- Added scripts/prepare_retrieval.py; downloaded model files to storage/retrieval_models. Runtime neural loading uses local cached files only.
+- A real CPU retrieval smoke returned the expected RAG-evaluation reference. This does not establish held-out retrieval recall or relevance-label accuracy.
+- The active realtime demo was restarted with neural retrieval enabled. Mock/Ollama compatibility code remains outside the online inference path.
+
+4. Ground-truth runner and calibration evidence:
+- Preserved the owner's 500-row synthetic GT V2 dataset and its 90 anchor / 90 dev / 320 test split.
+- Added evals/online_eval/run_gt_v2.py: bounded nonempty-answer runs, local labels, per-row JSONL checkpoints, clean quota pause/resume, split/prompt mismatch checks, MAE, within-one agreement and score coverage.
+- Held-out expected scores, reference answers, rationales, quality tiers and tags are not sent to providers. Rubric topics are supplied as question context.
+- Three synthetic development cases initially measured MAE 0.9375 and within-one agreement 68.75% across 16 non-null comparisons.
+- Prompt judge-v4.1 was tuned on those same cases; the repeated in-sample run measured MAE 0.50, within-one 83.33%, score coverage 100%, across 18 comparisons.
+- The calibrated run paused twice at local minute token limits and resumed without repeating completed rows.
+- These are small in-sample calibration results, not human validation or held-out release accuracy. Empty-answer/gate coverage and the full held-out run remain outstanding.
+
+--------------------------------------------------------------------------------
+[2026-12-02, Asia/Calcutta] V4 - Orpheus Terms Accepted and English TTS Enabled
+
+- Added optional TTS_ENGINE=groq using canopylabs/orpheus-v1-english and voice hannah, with separate conservative quotas, engine-aware WAV cache keys and browser fallback.
+- Current cloud speech requests are limited to questions of at most 200 characters. Longer questions use browser speech.
+- The initial live request returned HTTP 400 / model_terms_required. The owner accepted the Orpheus terms in Groq; scripts/smoke_tts.py then generated a real 222,790-byte WAV from an anonymous English greeting.
+- Updated only the ignored runtime .env to TTS_ENGINE=groq; .env.example retains browser speech as its distributable default and contains no API key.
+- Restarted the realtime demo with neural retrieval. Runtime metadata confirmed tts_engine=groq; /readyz returned ready/database ok/provider groq, and the web page returned HTTP 200.
+- This verifies speech generation and availability, not MOS, pronunciation, continuous streaming latency or Hindi support.
+
+--------------------------------------------------------------------------------
+[2026-12-02, Asia/Calcutta] Cleanup - Remove Unused Legacy Assets with Recovery Backup
+
+Owner request: remove files not required for the active project; the owner separately confirmed removal of the old research/demo archive.
+
+1. Removed generated clutter:
+- Removed 50.71 MB of mypy/ruff/pytest caches, coverage output, frontend dist/TypeScript build output, browser-test results, synthetic E2E artifacts/database, empty probe directories and project bytecode caches.
+- Added mypy/ruff cache paths to .gitignore. Regenerable caches can reappear during development.
+
+2. Removed obsolete source/dependencies:
+- Removed the broken root Dockerfile, which targeted the old backend/Streamlit paths. Active Dockerfiles remain in docker/.
+- Removed research/, apps/demo/, docs/LEGACY_CODEMENTOR.md and requirements/research.txt after verifying all 50 archived files by SHA-256 against a local ZIP.
+- Backup: C:\Users\krish\OneDrive\Desktop\keshav2\interviewx-cleanup-backup-20261202-150306\legacy-codementor.zip
+- Root requirements.txt now includes only active runtime requirements. Removed Streamlit from development requirements and removed unused fine-tuning environment examples/exclusion paths.
+- Updated README and architecture references so active documentation no longer directs users to removed components.
+- Preserved .env, Git history, current code, tests, ground truth/evaluation records, databases, quota ledger, model caches, uploads, reports and retained user audio. Installed working environments were not uninstalled.
+
+3. Verification and test isolation correction:
+- The full suite before cleanup passed 114 tests; desktop/mobile browser flows passed 2 tests, and the production frontend build passed.
+- A cleanup verification run reported 113 passed and one failing default-TTS test because it read the newly enabled runtime Groq setting from .env.
+- Corrected test_tts_defaults_to_browser_mode_and_pause_metric_calculation to construct Settings(_env_file=None). The affected voice suite then passed all 9 tests.
+- Active-source Ruff, frontend type checking, pip check and API/web readiness checks passed after cleanup. A final full-suite rerun is recorded in the documentation update below.
+- Historical coverage measurements (including 86.27% at 104 tests) remain historical; no new coverage percentage is asserted for the later 114-test suite.
+
+--------------------------------------------------------------------------------
+[2026-12-02, Asia/Calcutta] Documentation - Refresh gemini.md and history.txt
+
+- Replaced obsolete line-number-based gemini.md with a source/symbol-based implementation and change-impact guide covering the online stack, eleven-table schema, provider ledger, durable jobs, consent, six-dimensional scoring, LiveKit, neural retrieval, Groq STT/TTS, API/frontend contracts, launchers, cleanup and remaining acceptance work.
+- Preserved prior chronological history; earlier phase status statements describe the repository at the time and are superseded by the V4 entries above.
+- Distinguished template defaults from active local demo settings, measured pipeline results from accuracy claims, and legacy compatibility from the online inference path.
+- Remaining release work: independent human-reviewed scoring and retrieval labels; frozen held-out concept/classification/score evaluation; real English/Hindi/Hinglish recordings and WER/CER/technical-term metrics; noise/interruption tests; TTS human ratings; continuous streaming/neural VAD if required; and production hosting/container/TLS/WebRTC verification.
+- Final post-cleanup full-suite verification: 114 passed in 42.87 seconds.
+- Command: venv\Scripts\python.exe -B -m pytest tests/ -q -p no:cacheprovider --disable-warnings --maxfail=2

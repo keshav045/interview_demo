@@ -118,7 +118,11 @@ export const api = {
     return data;
   },
 
-  uploadResume(file: File, onProgress?: (pct: number) => void): Promise<ResumeDetailResponse> {
+  uploadResume(
+    file: File,
+    cloudConsent: boolean,
+    onProgress?: (pct: number) => void
+  ): Promise<ResumeDetailResponse> {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${API_BASE_URL}/api/v1/resumes`);
@@ -156,6 +160,7 @@ export const api = {
 
       const form = new FormData();
       form.append("file", file);
+      form.append("cloud_consent", String(cloudConsent));
       xhr.send(form);
     });
   },
@@ -183,6 +188,14 @@ export const api = {
     const { data, error, response } = await apiClient.GET("/api/v1/interviews/{interview_id}", {
       params: { path: { interview_id: interviewId } },
       headers: authHeaders(),
+    });
+    if (error || !data) throw await parseError(response);
+    return data;
+  },
+
+  async connectVoice(interviewId: string): Promise<Schema<"VoiceConnection">> {
+    const { data, error, response } = await apiClient.POST("/api/v1/interviews/{interview_id}/voice", {
+      params: { path: { interview_id: interviewId } }, headers: authHeaders(),
     });
     if (error || !data) throw await parseError(response);
     return data;
@@ -277,6 +290,13 @@ export const api = {
     }
     if (!res.ok) throw await parseError(res);
     return { ready: true, report: (await res.json()) as ReportPayload };
+  },
+
+  async retryEvaluation(interviewId: string): Promise<void> {
+    const response = await fetch(`${API_BASE_URL}/api/v1/interviews/${encodeURIComponent(interviewId)}/retry-evaluation`, {
+      method: "POST", headers: authHeaders(),
+    });
+    if (!response.ok) throw await parseError(response);
   },
 
   async downloadReportPdf(interviewId: string): Promise<Blob> {

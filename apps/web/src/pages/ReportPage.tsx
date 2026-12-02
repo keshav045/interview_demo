@@ -86,14 +86,19 @@ export function ReportPage() {
   if (!report) return null;
 
   const radarData = [
+    ...(report.dimensions.correctness != null ? [
+      { dimension: "Correctness", score: report.dimensions.correctness, fullMark: 5 },
+      { dimension: "Concept Coverage", score: report.dimensions.concept_coverage ?? 0, fullMark: 5 },
+      { dimension: "Practical", score: report.dimensions.practical_understanding ?? 0, fullMark: 5 },
+    ] : []),
     { dimension: "Clarity", score: report.dimensions.clarity, fullMark: 5 },
     { dimension: "Depth", score: report.dimensions.depth, fullMark: 5 },
     { dimension: "Relevance", score: report.dimensions.relevance, fullMark: 5 },
-    {
+    ...(report.dimensions.correctness == null ? [{
       dimension: report.dimensions.confidence === null ? "Confidence (N/A)" : "Confidence",
       score: report.dimensions.confidence ?? 0,
       fullMark: 5,
-    },
+    }] : []),
   ];
 
   return (
@@ -180,7 +185,11 @@ export function ReportPage() {
               </RadarChart>
             </ResponsiveContainer>
           </div>
-          {report.dimensions.confidence === null ? (
+          {report.dimensions.correctness != null ? (
+            <p className="muted" style={{ marginBottom: 0 }}>
+              Technical score weights: correctness 30%, depth 20%, relevance 15%, concept coverage 15%, practical understanding 10%, clarity 10%. Delivery confidence does not affect this score.
+            </p>
+          ) : report.dimensions.confidence === null ? (
             <p className="muted" style={{ marginBottom: 0 }}>
               Text-only interview mode: Confidence is N/A and its weight is redistributed cleanly
               across Depth (43.75%), Clarity (31.25%), and Relevance (25%).
@@ -290,6 +299,10 @@ export function ReportPage() {
               </button>
               {isOpen ? (
                 <div className="accordion-panel">
+                  {q.scores.correctness != null ? <p>Correctness: {q.scores.correctness}/5 · Concept coverage: {q.scores.concept_coverage}/5 · Practical understanding: {q.scores.practical_understanding ?? "N/A"}</p> : null}
+                  {q.flags.includes("requires_review") ? <p className="banner banner-info">This score needs review because the available references were incomplete or the evaluator was uncertain.</p> : null}
+                  {q.reference_ids?.length ? <p><strong>Reference sources: </strong>{q.reference_ids.join(", ")}</p> : null}
+                  {q.factual_errors?.length ? <p><strong>Factual issues: </strong>{q.factual_errors.join("; ")}</p> : null}
                   <p>
                     <strong>Your Answer Excerpt: </strong>
                     <span>{q.answer_excerpt}</span>

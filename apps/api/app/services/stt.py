@@ -115,6 +115,13 @@ class TranscriptionOutput:
     speech_segments: list[tuple[float, float]]
     engine: str
     real_time_factor: float
+    raw_text: str | None = None
+    confirmed_text: str | None = None
+    requires_confirmation: bool = False
+    verification_used: bool = False
+    quality_flags: tuple[str, ...] = ()
+    avg_logprob: float | None = None
+    no_speech_prob: float | None = None
 
 
 def resolve_ffmpeg_executable() -> str:

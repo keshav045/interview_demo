@@ -1,10 +1,13 @@
 """Text-to-speech synthesis, disk caching, and privacy-guarded engine resolution."""
 
 import hashlib
+import re
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
+
+import httpx
 
 from app.config import Settings, get_settings
 from app.llm.base import PrivacyViolationError
@@ -37,6 +40,9 @@ def is_piper_available(settings: Settings | None = None) -> bool:
 def get_tts_mode(settings: Settings | None = None) -> dict[str, str]:
     """Return active TTS engine mode, Piper readiness, and non-blocking UI notice."""
     cfg = settings or get_settings()
+    if cfg.tts_engine == "groq":
+        return {"engine": "groq", "available": "true" if cfg.privacy_mode == "cloud" and cfg.groq_free_tier_confirmed else "false",
+                "message": "Groq Orpheus English speech; short questions only, with browser fallback when unavailable."}
     if cfg.tts_engine == "piper":
         if is_piper_available(cfg):
             return {
@@ -78,7 +84,7 @@ def get_tts_cache_path(question_text: str, settings: Settings | None = None) -> 
     """Compute deterministic cache WAV path under STORAGE_DIR/tts_cache keyed by question hash."""
     cfg = settings or get_settings()
     clean = " ".join(question_text.strip().split())
-    digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(f"{cfg.tts_engine}:{clean}".encode("utf-8")).hexdigest()
     cache_dir = Path(cfg.storage_dir).resolve() / "tts_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir / f"{digest}.wav"
@@ -93,6 +99,9 @@ def synthesize_question_audio(
     clean = " ".join(text.strip().split())
     if not clean:
         raise TTSUnavailableError("Question text is empty.")
+
+    if cfg.tts_engine == "groq":
+        return _synthesize_groq(clean, cfg)
 
     if cfg.tts_engine == "edge-tts":
         if cfg.privacy_mode != "cloud":
@@ -145,6 +154,59 @@ def synthesize_with_edge_tts(text: str, settings: Settings | None = None) -> Pat
             "PRIVACY_MODE=local forbids online edge-tts; local chain is Piper then browser SpeechSynthesis."
         )
     raise TTSUnavailableError(f"edge-tts client is not enabled in this build (text len={len(text)}).")
+
+
+def _synthesize_groq(text: str, settings: Settings) -> tuple[Path, bool]:
+    from app.llm.base import LLMError, LLMQuotaError, LLMResult
+    from app.services.provider_meter import metered_call
+
+    if settings.privacy_mode != "cloud":
+        raise PrivacyViolationError("Groq speech requires cloud processing consent.")
+    if not settings.groq_free_tier_confirmed or not settings.groq_api_key:
+        raise TTSUnavailableError("Confirm the Groq Free tier before enabling cloud speech.")
+    if len(text) > 200:
+        raise TTSUnavailableError("This question exceeds the cloud speech limit; using the browser voice.")
+    cached = get_tts_cache_path(text, settings)
+    if cached.exists() and cached.stat().st_size > 44:
+        return cached, True
+    content = b""
+
+    def dispatch() -> LLMResult:
+        nonlocal content
+        response = httpx.post("https://api.groq.com/openai/v1/audio/speech",
+            headers={"Authorization": f"Bearer {settings.groq_api_key}"}, timeout=30,
+            json={"model": "canopylabs/orpheus-v1-english", "input": text, "voice": "hannah", "response_format": "wav"})
+        if response.status_code == 429:
+            raise LLMQuotaError("Free speech quota exhausted")
+        if not response.is_success:
+            code = "provider_rejected"
+            try:
+                raw_code = str(response.json().get("error", {}).get("code", ""))
+                if re.fullmatch(r"[a-z_]{1,64}", raw_code):
+                    code = raw_code
+            except (ValueError, AttributeError):
+                pass
+            raise TTSUnavailableError(f"Cloud speech unavailable (HTTP {response.status_code}, {code}); using the browser voice.")
+        if not response.content.startswith(b"RIFF"):
+            raise TTSUnavailableError("Cloud speech returned an unsupported audio format; using the browser voice.")
+        content = response.content
+        return LLMResult(text="", model="canopylabs/orpheus-v1-english", provider="groq-tts",
+                         usage={"prompt_tokens": len(text), "completion_tokens": 0}, finish_reason="audio")
+
+    budget = settings.model_copy(update={"quota_requests_minute": 10, "quota_requests_day": 100,
+                                         "quota_tokens_minute": 1200, "quota_tokens_day": 3600})
+    try:
+        metered_call(budget, "groq-tts", "canopylabs/orpheus-v1-english",
+                     [{"role": "user", "content": text}], None, len(text), dispatch)
+    except (LLMError, httpx.HTTPError) as exc:
+        raise TTSUnavailableError("Cloud speech paused; using the browser voice.") from exc
+    temporary = cached.with_name(f"{cached.stem}.{uuid.uuid4().hex}.tmp.wav")
+    try:
+        temporary.write_bytes(content)
+        temporary.replace(cached)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return cached, False
 
 
 def synthesize_with_piper(text: str, settings: Settings | None = None) -> Path | None:

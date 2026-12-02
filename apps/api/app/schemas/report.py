@@ -22,14 +22,20 @@ class ReportDimensions(BaseModel):
     depth: float = Field(ge=0.0, le=5.0)
     relevance: float = Field(ge=0.0, le=5.0)
     confidence: Optional[float] = Field(default=None, ge=1.0, le=5.0)
+    correctness: float | None = Field(default=None, ge=0, le=5)
+    concept_coverage: float | None = Field(default=None, ge=0, le=5)
+    practical_understanding: float | None = Field(default=None, ge=0, le=5)
 
 
 class ReportQuestionScores(BaseModel):
     """Per-question dimension scores (1..5)."""
 
-    clarity: int = Field(ge=1, le=5)
-    depth: int = Field(ge=1, le=5)
-    relevance: int = Field(ge=1, le=5)
+    clarity: int = Field(ge=0, le=5)
+    depth: int = Field(ge=0, le=5)
+    relevance: int = Field(ge=0, le=5)
+    correctness: float | None = Field(default=None, ge=0, le=5)
+    concept_coverage: float | None = Field(default=None, ge=0, le=5)
+    practical_understanding: float | None = Field(default=None, ge=0, le=5)
     confidence: Optional[int] = Field(default=None, ge=1, le=5)
 
 
@@ -43,6 +49,8 @@ class ReportQuestionBlock(BaseModel):
     answer_excerpt: str
     scores: ReportQuestionScores
     evidence: dict[str, str] = {}
+    reference_ids: list[str] = []
+    factual_errors: list[str] = []
     strengths: list[str] = []
     weaknesses: list[str] = []
     flags: list[str] = []

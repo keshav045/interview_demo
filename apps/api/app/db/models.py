@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -61,6 +62,10 @@ class Resume(Base):
     cleaned_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
     profile_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     parse_confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    cloud_consent_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cloud_consent_provider: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     delete_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -136,6 +141,8 @@ class Answer(Base):
         String(36), ForeignKey("questions.id", ondelete="CASCADE"), index=True, nullable=False
     )
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    raw_transcript: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    confirmed_transcript: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     audio_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     duration_s: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     word_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -160,6 +167,9 @@ class Score(Base):
     clarity: Mapped[int] = mapped_column(Integer, nullable=False)
     depth: Mapped[int] = mapped_column(Integer, nullable=False)
     relevance: Mapped[int] = mapped_column(Integer, nullable=False)
+    correctness: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    concept_coverage: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    practical_understanding: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     confidence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     evidence_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     strengths: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
@@ -202,3 +212,88 @@ class AuditEvent(Base):
     event: Mapped[str] = mapped_column(String(64), nullable=False)
     meta_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ProviderQuotaBucket(Base):
+    """Atomic request and token counters for one provider quota window."""
+
+    __tablename__ = "provider_quota_buckets"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider",
+            "model",
+            "window_start",
+            "window_seconds",
+            name="uq_provider_quota_window",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    provider: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    model: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    consumed_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class ProviderUsage(Base):
+    """Durable lifecycle and token usage for one provider request reservation."""
+
+    __tablename__ = "provider_usage"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    idempotency_key: Mapped[str] = mapped_column(
+        String(128), unique=True, index=True, nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    model: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    task: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="reserved", nullable=False)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    finish_reason: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    bucket_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reset_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EvaluationJob(Base):
+    """Idempotent, lease-based durable work item for evaluation and report tasks."""
+
+    __tablename__ = "evaluation_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    interview_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("interviews.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    kind: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(
+        String(128), unique=True, index=True, nullable=False
+    )
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    result_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    last_error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

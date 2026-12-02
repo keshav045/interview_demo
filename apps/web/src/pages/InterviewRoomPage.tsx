@@ -1,7 +1,8 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, type AnswerSubmitResponse, type QuestionOut } from "../api/client";
+import { api, type AnswerSubmitResponse, type AudioTranscriptResponse, type QuestionOut } from "../api/client";
+import { Room, RoomEvent } from "livekit-client";
 import { ErrorBanner } from "../components/ErrorBanner";
 
 export function InterviewRoomPage() {
@@ -28,6 +29,51 @@ export function InterviewRoomPage() {
   const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [liveFeedback, setLiveFeedback] = useState<AnswerSubmitResponse["feedback"]>(null);
+  const [preparingNext, setPreparingNext] = useState(false);
+  const [realtimeState, setRealtimeState] = useState("");
+  const realtimeRoom = useRef<Room | null>(null);
+
+  useEffect(() => () => { void realtimeRoom.current?.disconnect(); realtimeRoom.current = null; setRealtimeState(""); }, [currentQuestion?.id]);
+
+  async function connectRealtime() {
+    if (!currentQuestion) return;
+    setError(null);
+    setRealtimeState("Connecting…");
+    try {
+      const connection = await api.connectVoice(interviewId);
+      const room = new Room({ audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+      realtimeRoom.current = room;
+      room.on(RoomEvent.DataReceived, (bytes, participant, _kind, topic) => {
+        if (topic !== "interviewx" || participant?.identity !== connection.worker_identity) return;
+        try {
+          const message = JSON.parse(new TextDecoder().decode(bytes)) as {
+            kind: string; question_id: string; result?: AudioTranscriptResponse; message?: string;
+          };
+          if (message.question_id !== connection.question_id) return;
+          if (message.kind === "listening") {
+            window.speechSynthesis?.cancel(); audioElRef.current?.pause(); setRealtimeState("Listening…");
+          } else if (message.kind === "transcribing") setRealtimeState("Transcribing…");
+          else if (message.kind === "transcript" && message.result) {
+            const result = message.result;
+            if (!result.fallback_to_text) setAnswerText(result.transcript);
+            setVoiceMessage(result.message || "Review the transcript, then submit your answer.");
+            setRealtimeState(""); void room.disconnect(); realtimeRoom.current = null;
+          } else if (message.kind === "error") {
+            setVoiceMessage(message.message || "Voice unavailable. Use recorded voice or text.");
+            setRealtimeState(""); void room.disconnect(); realtimeRoom.current = null;
+          }
+        } catch { setVoiceMessage("Voice message could not be read. Reconnect or use recorded voice."); }
+      });
+      room.on(RoomEvent.Disconnected, () => setRealtimeState(""));
+      room.on(RoomEvent.Reconnecting, () => setRealtimeState("Reconnecting…"));
+      await room.connect(connection.url, connection.token);
+      await room.localParticipant.setMicrophoneEnabled(true);
+      setRealtimeState("Listening — pause briefly when finished");
+    } catch (err) {
+      await realtimeRoom.current?.disconnect(); realtimeRoom.current = null;
+      setRealtimeState(""); setError(err);
+    }
+  }
 
   // Voice capture and TTS state
   const [recording, setRecording] = useState(false);
@@ -44,14 +90,22 @@ export function InterviewRoomPage() {
   useEffect(() => {
     const iv = statusQuery.data;
     if (!iv) return;
-    if (iv.status === "scoring" || iv.status === "done") {
+    if (iv.status === "scoring" || iv.status === "done" || iv.status === "failed") {
       navigate(`/processing/${iv.interview_id}`, { replace: true });
       return;
     }
     setCurrentQuestion(iv.current_question || null);
     setAskedCount(iv.progress.asked);
     setTotalCount(iv.progress.total);
+    setPreparingNext(iv.status === "active" && !iv.current_question);
+    if (iv.current_question?.id !== currentQuestion?.id) setQuestionElapsedS(0);
   }, [statusQuery.data, navigate]);
+
+  useEffect(() => {
+    if (!preparingNext) return;
+    const timer = window.setInterval(() => void statusQuery.refetch(), 1000);
+    return () => window.clearInterval(timer);
+  }, [preparingNext, statusQuery.refetch]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -101,7 +155,7 @@ export function InterviewRoomPage() {
       audioUrlRef.current = null;
     }
 
-    if (privacyQuery.data?.tts_engine === "piper") {
+    if (["piper", "groq"].includes(privacyQuery.data?.tts_engine || "")) {
       try {
         const res = await api.fetchQuestionAudio(interviewId, currentQuestion.id);
         if (res.ok) {
@@ -109,7 +163,7 @@ export function InterviewRoomPage() {
           audioUrlRef.current = url;
           const audio = new Audio(url);
           audioElRef.current = audio;
-          setTtsNotice("Playing question audio via local Piper TTS.");
+          setTtsNotice("Playing question audio.");
           audio.onended = () => {
             if (audioUrlRef.current === url) {
               URL.revokeObjectURL(url);
@@ -132,7 +186,9 @@ export function InterviewRoomPage() {
     setError(null);
     setVoiceMessage("");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      window.speechSynthesis?.cancel();
+      audioElRef.current?.pause();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
       const recorder = new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (evt) => {
@@ -150,7 +206,9 @@ export function InterviewRoomPage() {
             setAnswerText(tx.transcript);
             const wpm = tx.delivery_metrics ? Math.round(tx.delivery_metrics.words_per_minute) : 0;
             setVoiceMessage(
-              `Transcript ready (${wpm} WPM). Review or correct the text below before submitting.`
+              tx.requires_confirmation
+                ? "Speech recognition was uncertain. Please correct any technical terms before confirming your answer."
+                : `Transcript ready (${wpm} WPM). Review or correct the text below before submitting.`
             );
           }
         } catch (err) {
@@ -192,7 +250,15 @@ export function InterviewRoomPage() {
         setLiveFeedback(res.feedback);
       }
       if (res.done || !res.next_question) {
-        navigate(`/processing/${interviewId}`);
+        if (res.done) {
+          navigate(`/processing/${interviewId}`);
+          return;
+        }
+        setCurrentQuestion(null);
+        setAnswerText("");
+        setVoiceMessage("");
+        setPreparingNext(true);
+        void statusQuery.refetch();
         return;
       }
       setCurrentQuestion(res.next_question);
@@ -271,6 +337,15 @@ export function InterviewRoomPage() {
         </div>
       ) : null}
 
+      {preparingNext && !currentQuestion ? (
+        <div className="card" role="status">
+          <strong>Preparing your next question…</strong>
+          <p className="muted" style={{ marginBottom: 0 }}>
+            {statusQuery.data?.preparation_message || "Your answer is saved. Preparing a focused follow-up or the next core question."}
+          </p>
+        </div>
+      ) : null}
+
       {liveFeedback ? (
         <div className="banner banner-info" role="status">
           <strong>Live Feedback: </strong>
@@ -295,6 +370,10 @@ export function InterviewRoomPage() {
           </h2>
 
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={recording || transcribing || submitting}
+              onClick={() => { if (realtimeRoom.current) { void realtimeRoom.current.disconnect(); realtimeRoom.current = null; setRealtimeState(""); } else void connectRealtime(); }}>
+              {realtimeState ? "Disconnect Live Voice" : "Connect Live Voice"}
+            </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={handleSpeakQuestion}>
               Read Question Aloud
             </button>
@@ -303,7 +382,7 @@ export function InterviewRoomPage() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={handleStartRecording}
-                disabled={transcribing || submitting}
+                disabled={transcribing || submitting || Boolean(realtimeState)}
               >
                 {transcribing ? "Transcribing..." : "Record Voice Answer"}
               </button>
@@ -313,6 +392,7 @@ export function InterviewRoomPage() {
               </button>
             )}
           </div>
+          {realtimeState ? <p role="status">{realtimeState}</p> : null}
 
           {captionsText ? (
             <div className="captions-box" role="region" aria-label="Audio captions" aria-live="polite">
@@ -364,7 +444,7 @@ export function InterviewRoomPage() {
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={submitting || transcribing || !answerText.trim()}
+              disabled={submitting || transcribing || recording || Boolean(realtimeState) || !answerText.trim()}
             >
               {submitting ? "Evaluating and Advancing..." : "Submit Answer"}
             </button>

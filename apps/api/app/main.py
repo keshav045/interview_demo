@@ -2,11 +2,13 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from threading import Event, Thread
 
 from fastapi import APIRouter, FastAPI
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import auth, dev, health, interviews, meta, reports, resumes
+from app.api.v1 import auth, dev, health, interviews, meta, reports, resumes, voice
 from app.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
@@ -14,6 +16,8 @@ from app.core.middleware import RequestIdAndSecurityMiddleware
 from app.core.observability import init_observability
 from app.core.rate_limit import register_rate_limiter
 from app.db.session import init_db
+from app.llm.base import LLMUnavailableError
+from app.llm.online import check_online_models
 
 logger = get_logger("app.main")
 
@@ -28,8 +32,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg.validate_runtime()
         init_db(cfg)
         init_observability(cfg)
-        logger.info("api_startup", env=cfg.env, llm_provider=cfg.llm_provider)
-        yield
+        if cfg.llm_mode == "online":
+            try:
+                await run_in_threadpool(check_online_models, cfg)
+            except LLMUnavailableError as exc:
+                logger.warning("online_model_check_failed", reason=str(exc))
+        logger.info("api_startup", env=cfg.env, llm_provider=cfg.resolve_role_provider(), rag_backend=cfg.rag_backend)
+        stop = Event()
+        worker = None
+        if cfg.llm_mode == "online":
+            from app.services.job_worker import run_worker
+            worker = Thread(target=run_worker, args=(cfg, stop), daemon=True, name="evaluation-worker")
+            worker.start()
+        try:
+            yield
+        finally:
+            import asyncio
+            for task in list(voice.sessions.values()):
+                task.cancel()
+            await asyncio.gather(*list(voice.sessions.values()), return_exceptions=True)
+            stop.set()
+            if worker is not None:
+                await run_in_threadpool(worker.join, 5.0)
         logger.info("api_shutdown", env=cfg.env)
 
     application = FastAPI(
@@ -61,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api_v1.include_router(reports.router)
     api_v1.include_router(meta.router)
     api_v1.include_router(dev.router)
+    api_v1.include_router(voice.router)
 
     application.include_router(api_v1)
     application.include_router(health.router)

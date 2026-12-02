@@ -9,4 +9,3 @@ mypy==2.4.1
 bandit==1.9.4
 pip-audit==2.10.1
 pre-commit==4.7.0
-streamlit==1.67.0

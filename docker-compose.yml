@@ -11,6 +11,12 @@ services:
       ENV: ${ENV:-dev}
       DATABASE_URL: ${DATABASE_URL:-sqlite:////app/storage/interviewx.db}
       STORAGE_DIR: /app/storage
+      LLM_MODE: ${LLM_MODE:-legacy}
+      ALLOW_PAID_MODELS: ${ALLOW_PAID_MODELS:-false}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_FREE_TIER_CONFIRMED: ${GROQ_FREE_TIER_CONFIRMED:-false}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      BACKUP_MODEL: ${BACKUP_MODEL:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -36,6 +42,13 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       JWT_SECRET: ${JWT_SECRET:-change-me-with-at-least-32-random-characters}
       STT_MODEL: ${STT_MODEL:-base}
+      STT_PROVIDER: ${STT_PROVIDER:-auto}
+      STT_VERIFY_UNCERTAIN: ${STT_VERIFY_UNCERTAIN:-true}
+      ENABLE_TRUSTED_RAG: ${ENABLE_TRUSTED_RAG:-true}
+      QUOTA_REQUESTS_MINUTE: ${QUOTA_REQUESTS_MINUTE:-30}
+      QUOTA_REQUESTS_DAY: ${QUOTA_REQUESTS_DAY:-1000}
+      QUOTA_TOKENS_MINUTE: ${QUOTA_TOKENS_MINUTE:-8000}
+      QUOTA_TOKENS_DAY: ${QUOTA_TOKENS_DAY:-200000}
       STT_LANGUAGE: ${STT_LANGUAGE:-}
       STT_BEAM_SIZE: ${STT_BEAM_SIZE:-5}
       STT_DEVICE: ${STT_DEVICE:-cpu}

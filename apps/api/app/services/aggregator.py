@@ -7,6 +7,16 @@ from app.schemas.resume import ResumeProfile
 from app.services.delivery_metrics import load_scoring_config
 from app.services.role_loader import RoleProfile
 
+ONLINE_WEIGHTS = {"correctness": .30, "depth": .20, "relevance": .15,
+                  "concept_coverage": .15, "practical_understanding": .10, "clarity": .10}
+
+
+def compute_online_score(scores: dict[str, Any]) -> float:
+    applicable = {key: weight for key, weight in ONLINE_WEIGHTS.items() if scores.get(key) is not None}
+    if not applicable:
+        return 0.0
+    return round(20 * sum(float(scores[key]) * weight for key, weight in applicable.items()) / sum(applicable.values()), 2)
+
 
 def compute_answer_score(
     clarity: int,
@@ -93,6 +103,8 @@ def aggregate_interview_scores(
         conf_int = int(conf) if conf is not None else None
 
         _, score_100 = compute_answer_score(c, d, r, conf_int)
+        if item.get("correctness") is not None:
+            score_100 = compute_online_score(item)
         q_type = str(item.get("type", "technical"))
         w = mean_weight if q_type == "resume" else comp_weights.get(str(item.get("competency", "")), mean_weight)
         weighted_sum += score_100 * w
@@ -127,6 +139,9 @@ def aggregate_interview_scores(
             "skill_coverage": skill_coverage,
         },
         "dimensions": {
+            **{name: round(statistics.mean(float(q[name]) for q in scored_questions if q.get(name) is not None), 2)
+               if any(q.get(name) is not None for q in scored_questions) else None
+               for name in ("correctness", "concept_coverage", "practical_understanding")},
             "clarity": round(statistics.mean(clarities), 2) if clarities else 0.0,
             "depth": round(statistics.mean(depths), 2) if depths else 0.0,
             "relevance": round(statistics.mean(relevances), 2) if relevances else 0.0,

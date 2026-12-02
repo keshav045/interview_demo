@@ -56,6 +56,11 @@ def _build_radar_chart_png(dimensions: ReportDimensions) -> bytes:
         float(dimensions.confidence) if dimensions.confidence is not None else 0.0,
     ]
     angles = np.linspace(0, 2 * np.pi, len(labels), endpoint=False).tolist()
+    if dimensions.correctness is not None:
+        labels = ["Correctness", "Depth", "Relevance", "Coverage", "Practical", "Clarity"]
+        values = [dimensions.correctness, dimensions.depth, dimensions.relevance,
+                  dimensions.concept_coverage or 0, dimensions.practical_understanding or 0, dimensions.clarity]
+        angles = np.linspace(0, 2 * np.pi, len(labels), endpoint=False).tolist()
     plot_values = values + [values[0]]
     plot_angles = angles + [angles[0]]
 
@@ -74,8 +79,8 @@ def _build_radar_chart_png(dimensions: ReportDimensions) -> bytes:
         ax.plot(plot_angles, plot_values, color="#0284C7", linewidth=2.2)
         ax.fill(plot_angles, plot_values, color="#38BDF8", alpha=0.25)
 
-        title = "Competency Dimensions (1-5 Scale)"
-        if dimensions.confidence is None:
+        title = "Competency Dimensions (0-5 Scale)"
+        if dimensions.confidence is None and dimensions.correctness is None:
             title += " | Text Mode: Confidence N/A"
         ax.set_title(title, pad=16, fontsize=10, fontweight="bold", color="#0F172A")
 
@@ -342,6 +347,17 @@ def render_report_pdf(payload: ReportPayload, output_path: Path) -> Path:
             else:
                 ev_text = "No verbatim quote captured."
             block.append(Paragraph(f"<b>Evidence Quotes:</b> {ev_text}", body_style))
+            if qb.scores.correctness is not None:
+                block.append(Paragraph(
+                    f"<b>Technical scores:</b> Correctness {qb.scores.correctness}/5; "
+                    f"Coverage {qb.scores.concept_coverage}/5; Practical understanding "
+                    f"{qb.scores.practical_understanding if qb.scores.practical_understanding is not None else 'N/A'}.", body_style))
+            if qb.reference_ids:
+                block.append(Paragraph(f"<b>Reference sources:</b> {_esc(', '.join(qb.reference_ids))}", body_style))
+            if qb.factual_errors:
+                block.append(Paragraph(f"<b>Factual issues:</b> {_esc('; '.join(qb.factual_errors))}", body_style))
+            if "requires_review" in qb.flags:
+                block.append(Paragraph("<b>Review needed:</b> References are incomplete or the evaluator is uncertain.", body_style))
 
             if qb.strengths:
                 block.append(

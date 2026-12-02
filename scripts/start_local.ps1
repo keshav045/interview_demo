@@ -14,21 +14,18 @@ if (-not (Test-Path $PythonExe)) {
 
 New-Item -ItemType Directory -Force (Join-Path $RepoRoot "storage") | Out-Null
 
-if (-not $env:LLM_PROVIDER) { $env:LLM_PROVIDER = "mock" }
-if (-not $env:PRIVACY_MODE) { $env:PRIVACY_MODE = "local" }
 if (-not $env:CORS_ORIGINS) { $env:CORS_ORIGINS = "http://localhost:$WebPort,http://127.0.0.1:$WebPort" }
 $env:VITE_API_PROXY_TARGET = "http://127.0.0.1:$ApiPort"
 
 Write-Host "Running Alembic migrations..."
-Push-Location (Join-Path $RepoRoot "apps\api")
-& (Join-Path $RepoRoot "venv\Scripts\alembic.exe") upgrade head
-Pop-Location
+& $PythonExe (Join-Path $RepoRoot "scripts\migrate.py")
+if ($LASTEXITCODE -ne 0) { throw "Database migration failed." }
 
-Write-Host "Starting InterviewX API on http://127.0.0.1:$ApiPort (LLM_PROVIDER=$env:LLM_PROVIDER)..."
+Write-Host "Starting InterviewX API on http://127.0.0.1:$ApiPort..."
 $ApiProc = Start-Process -FilePath $PythonExe -ArgumentList @(
     "-m", "uvicorn", "app.main:app", "--app-dir", (Join-Path $RepoRoot "apps\api"),
     "--host", "127.0.0.1", "--port", "$ApiPort"
-) -PassThru -NoNewWindow
+) -PassThru -WindowStyle Hidden
 
 try {
     Write-Host "Starting InterviewX Web UI on http://127.0.0.1:$WebPort..."

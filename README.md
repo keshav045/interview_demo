@@ -84,7 +84,57 @@ Optional profiles:
 
 ---
 
-## Switching to a Real LLM Provider
+## V4 online development
+
+For development with the synthetic sample resumes and answers, copy `.env.example` to `.env` in the repository root and set:
+
+```env
+LLM_MODE=online
+PRIVACY_MODE=cloud
+GROQ_API_KEY=
+GROQ_FREE_TIER_CONFIRMED=true
+ALLOW_PAID_MODELS=false
+```
+
+Set `GROQ_API_KEY` to a key from a Groq organization on the Free tier, and confirm the tier in the Groq Console before setting `GROQ_FREE_TIER_CONFIRMED=true`. The model catalog API reports availability. The billing confirmation comes from the operator. [Groq billing](https://console.groq.com/docs/billing-faqs) · [Groq account limits](https://console.groq.com/docs/rate-limits)
+
+Start the app with the local launcher. Check `http://127.0.0.1:8000/readyz` for provider reachability and model availability. Online mode pins Qwen 3.8 27B for question planning and follow-ups, GPT-OSS 20B for resume extraction, and GPT-OSS 120B for scoring and coaching. An optional `BACKUP_MODEL` and `OPENROUTER_API_KEY` enable a concrete OpenRouter `:free` variant for question planning and follow-ups. Leave `BACKUP_MODEL` empty to use Groq for all LLM tasks. [Groq structured outputs](https://console.groq.com/docs/structured-outputs) · [OpenRouter free models](https://openrouter.ai/collections/free-models/)
+
+A provider `429` starts a cooldown using `Retry-After`. Chat requests reserve capacity in a persistent quota ledger (`storage/provider-quota.db`) before dispatch, then record actual usage. Configure the `QUOTA_*` ceilings to match the account. These counters are conservative local limits; the provider remains authoritative. Every instance sharing an account must share the same storage ledger.
+
+Online answer submission saves the answer and its evaluation job in one transaction. The interview screen polls for a targeted follow-up or the next core question after scoring, including after page reload. A single background worker resumes queued jobs on startup. Quota pauses retain answers and retry automatically; failed evaluations can be retried from the report screen. The online evaluator uses six dimensions (correctness, depth, relevance, concept coverage, practical understanding, clarity), exact answer evidence, and versioned reference IDs. Delivery confidence does not contribute to online technical scores. Uncertain references are marked for review.
+
+`STT_PROVIDER=auto` selects Groq Whisper in online mode. Turbo handles the first pass and Large V3 selectively verifies uncertain speech. The candidate reviews the transcript before submission; raw and confirmed transcripts are stored separately. Resume upload requires cloud consent, which also discloses voice transfer. Raw audio is deleted by default. Browser speech synthesis reads questions aloud, and starting a recording cancels playback.
+
+Implemented scope: resume upload/review, text and recorded-voice interviews, LiveKit WebRTC utterance capture, adaptive online follow-ups, cloud evaluation, resumable jobs, web/PDF reports, history and deletion. The remaining V4 roadmap includes fully streaming conversational TTS, Orpheus/Kokoro speech, neural VAD, production neural embeddings/cross-encoder reranking, and human-reviewed speech/scoring benchmarks. The bundled retrieval corpus uses independently authored references, BM25, signed subword hashing, RRF, and a deterministic technical-overlap reranker. This lightweight dense channel is operational but is not a BGE embedding model. Each cloud speech pass reserves requests and audio seconds in the persistent quota ledger before dispatch (separate per-model minute/hour/day windows). Local accounting ceilings follow the plan and provider limits remain authoritative. Do not interpret pipeline tests as achieved accuracy targets.
+
+### Local LiveKit voice
+
+Install and start Docker Desktop with its WSL 2 backend, then run `./scripts/start_realtime.ps1`. This starts a loopback-only LiveKit container plus the API on `8001` and web app on `5174`. Open `http://127.0.0.1:5174`, start an interview, and choose **Connect Live Voice**. Speak an answer and pause for approximately 1.2 seconds. Review the returned transcript and submit it; reconnect voice for the next question. **Read Question Aloud** uses the configured Piper/browser voice, and detected speech interrupts question playback. Disconnecting before transcription discards the in-memory utterance; the separate recorded-voice option remains available.
+
+The local development container uses LiveKit's documented development credentials and must stay bound to loopback. Room tokens expire after 15 minutes, are restricted to the authenticated owner's interview, and allow only microphone publication. The in-process bridge subscribes only to that candidate, buffers 16kHz mono audio with bounded queues, and reuses the authenticated transcription API. The initial endpointing implementation uses audio energy, 200ms pre-roll, and a 1.2s silence window; Silero and multilingual interruption quality remain unvalidated. Browser microphone permission is required. See [LiveKit local development](https://docs.livekit.io/transport/self-hosting/local/) and [raw audio transport](https://docs.livekit.io/transport/media/raw-tracks/).
+
+Reproduce the live transport check with `python scripts/smoke_realtime.py storage/synthetic-voice-smoke.wav` after supplying a generated test WAV and starting the app. This creates anonymous synthetic test records, publishes a real microphone track, verifies Groq transcription over the LiveKit data channel, then deletes its test account and artifacts. A synthetic WebRTC/Groq run succeeded on 2 December 2026; real-microphone quality and browser interruption benchmarks are pending.
+
+For neural retrieval, run `python scripts/prepare_retrieval.py` once to download BGE-small-en-v1.5 and the MiniLM-L6 cross-encoder into project storage. Then set `RAG_BACKEND=neural`, or launch `./scripts/start_realtime.ps1 -NeuralRetrieval`. Both models execute on CPU with two threads, bounded batches, cached reference vectors, and serialized inference. Runtime model loading uses cached files only. BGE cosine retrieval is fused with BM25 using RRF, then the cross-encoder reranks the merged candidates. A real CPU smoke query retrieved the expected RAG-evaluation reference. This validates integration only; independently labeled retrieval recall remains pending. See [FastEmbed models](https://qdrant.tech/documentation/embeddings/fastembed/) and [cross-encoder reranking](https://qdrant.tech/documentation/fastembed/fastembed-rerankers/).
+
+`TTS_ENGINE=groq` enables optional Orpheus English speech for questions up to 200 characters, with separate conservative quotas and cached WAV output. Longer questions or provider failures fall back to browser speech. The account owner accepted the Orpheus model terms, and a live anonymous greeting produced a 222,790-byte WAV on 2 December 2026. The local demo now uses Groq speech; `.env.example` keeps browser speech as its default. Use `python scripts/smoke_tts.py` to check account availability. Browser and Piper modes continue to work independently.
+
+Validate the 500-row GT V2 structure with `python groundtruth/validate_gt.py`. Run a quota-bounded online development benchmark with `python evals/online_eval/run_gt_v2.py --split dev --limit 10`. The runner sends only the question, candidate answer, and rubric topics; expected scores, rationales, tags, tiers, and reference answers remain local. A three-row development smoke run before rubric calibration measured MAE `0.9375` and within-one agreement `68.75%`, below release targets; it is recorded as a failure-finding baseline, not a quality claim.
+
+The benchmark checkpoints each completed row and exits cleanly on quota exhaustion. Repeat the same command after reset to continue. A checkpoint from another split or prompt version is rejected; choose a new output path after changing prompts. MAE and within-one agreement are reported with score coverage. Empty-answer/gate calibration and full held-out evaluation remain pending; the current runner selects nonempty answers explicitly.
+
+Prompt `judge-v4.1` was tuned using those same three development cases, then measured MAE `0.50`, within-one agreement `83.33%`, and score coverage `100%` (18 dimension comparisons). This is an in-sample calibration result with no independent human validation. The run paused twice at the token ceiling and resumed from its JSONL checkpoint without repeating completed rows.
+
+Run the reproducible live check after configuring `.env`:
+
+```powershell
+.\venv\Scripts\python.exe scripts\smoke_online.py
+```
+
+Latest live check on 2 December 2026: anonymous synthetic resume, three planned questions, one submitted text answer, asynchronous six-dimension judging, and early finish. Groq GPT-OSS 20B extracted the profile; Qwen3.8-27B planned questions (one schema repair); GPT-OSS 120B judged and generated coaching. Answer submission took `32.89 ms`, judging `3,300.03 ms`, and report building `4,943.47 ms`. The JSON report and `81,382`-byte PDF were produced with `used_mock=false`. This is a pipeline smoke test, not a scoring-quality benchmark.
+
+## Switching providers in legacy mode
 
 InterviewX configures `LLM_PROVIDER=mock` in `.env.example` ONLY for offline pipeline smoke testing (and stamps `"Generated with the mock provider - not a real evaluation"` on both PDF and web UI reports whenever mock output is used; `ALLOW_MOCK_FALLBACK=false` by default).
 
@@ -202,6 +252,6 @@ npm audit
 npx playwright test
 ```
 
-## Archived Research Code
+## Repository cleanup
 
-The original **CodeMentor AI** Qwen2.5-0.5B LoRA / QLoRA fine-tuning notebooks, datasets, LiveKit agent prototype, and Streamlit comparison demo are archived under `research/` and `apps/demo/`, documented in [docs/LEGACY_CODEMENTOR.md](docs/LEGACY_CODEMENTOR.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The unused CodeMentor fine-tuning study, old backend, experimental voice worker, and Streamlit demo were removed from this repository at the owner's request. A verified local ZIP backup was created outside the project before removal. The active application is in `apps/api` and `apps/web`; container builds use the Dockerfiles under `docker/`. Root `requirements.txt` installs only active runtime dependencies. Current datasets, evaluation scripts, tests, model caches, credentials, and interview data are retained.

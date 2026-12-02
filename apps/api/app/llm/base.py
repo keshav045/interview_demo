@@ -35,6 +35,10 @@ class LLMUnavailableError(LLMError):
     """Raised when configured LLM provider fails and no real fallback succeeds."""
 
 
+class LLMQuotaError(LLMUnavailableError):
+    """A cloud provider budget is exhausted and requests must wait for a reset."""
+
+
 class PrivacyViolationError(LLMError):
     """Raised when PRIVACY_MODE=local blocks a non-localhost LLM call."""
 
@@ -48,6 +52,7 @@ class LLMResult(BaseModel):
     usage: dict[str, int] = {}
     latency_ms: float = 0.0
     repaired: bool = False
+    finish_reason: str | None = None
 
 
 class LLMProvider(Protocol):

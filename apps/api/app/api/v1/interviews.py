@@ -1,6 +1,7 @@
 """Interview creation, answer submission, history, and deletion endpoints."""
 
 import inspect
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import (
@@ -22,7 +23,7 @@ from app.config import Settings
 from app.core.errors import AppError
 from app.core.rate_limit import get_llm_limit, get_upload_limit, limiter
 from app.core.timing import stage_timer
-from app.db.models import Answer, AuditEvent, Interview, Report, Score, User
+from app.db.models import Answer, AuditEvent, EvaluationJob, Interview, Report, Score, User
 from app.db.session import create_db_engine, create_session_factory
 from app.deps import get_app_settings, get_current_user, get_db_session
 from app.llm.base import LLMError, PrivacyViolationError
@@ -38,13 +39,16 @@ from app.schemas.interview import (
     InterviewHistoryResponse,
     InterviewStatusResponse,
 )
+from app.services.cloud_stt import CloudSTTQuotaError, get_groq_whisper_provider
 from app.services.interview_engine import (
+    advance_online_interview_after_scoring,
     create_interview_session,
     finish_interview,
     get_interview_status,
     submit_answer,
 )
 from app.services.judge import judge_answer_full_detailed
+from app.services.quota_jobs import enqueue_evaluation_job
 from app.services.report_builder import build_and_store_report
 from app.services.role_loader import load_role_profile
 from app.services.stt import (
@@ -56,6 +60,32 @@ from app.services.stt import (
 from app.services.tts import TTSUnavailableError, synthesize_question_audio
 
 router = APIRouter(prefix="/interviews", tags=["interviews"])
+
+
+@router.post("/{interview_id}/retry-evaluation")
+def retry_evaluation(
+    interview_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, object]:
+    interview = db.get(Interview, interview_id)
+    if interview is None:
+        raise AppError(404, "INTERVIEW_NOT_FOUND", "Interview not found.")
+    if interview.user_id != current_user.id:
+        raise AppError(403, "FORBIDDEN", "You do not have access to this interview.")
+    jobs = list(db.scalars(select(EvaluationJob).where(
+        EvaluationJob.interview_id == interview_id, EvaluationJob.status == "failed",
+    )))
+    for job in jobs:
+        job.status = "queued"
+        job.attempts = 0
+        job.available_at = datetime.now(timezone.utc)
+        job.completed_at = None
+        job.last_error_code = None
+    if jobs:
+        interview.status = "scoring" if interview.ended_at else "active"
+    db.commit()
+    return {"queued": len(jobs)}
 
 
 def _run_background_post_answer(
@@ -85,7 +115,7 @@ def _run_background_post_answer(
             if not q.answers:
                 continue
             ans: Answer = q.answers[-1]
-            if ans.score is not None and ans.score.run_count >= settings.judge_runs:
+            if ans.score is not None and ans.score.run_count >= (1 if settings.llm_mode == "online" else settings.judge_runs):
                 continue
             topics = comp_topics.get(q.competency, [q.competency])
             excerpt = f"Referenced item: {q.resume_ref}" if q.resume_ref else ""
@@ -111,6 +141,9 @@ def _run_background_post_answer(
                         clarity=eval_res.clarity,
                         depth=eval_res.depth,
                         relevance=eval_res.relevance,
+                        correctness=eval_res.correctness,
+                        concept_coverage=eval_res.concept_coverage,
+                        practical_understanding=eval_res.practical_understanding,
                         confidence=None,
                         evidence_json=eval_res.evidence,
                         strengths=eval_res.strengths,
@@ -126,6 +159,9 @@ def _run_background_post_answer(
                 ans.score.clarity = eval_res.clarity
                 ans.score.depth = eval_res.depth
                 ans.score.relevance = eval_res.relevance
+                ans.score.correctness = eval_res.correctness
+                ans.score.concept_coverage = eval_res.concept_coverage
+                ans.score.practical_understanding = eval_res.practical_understanding
                 ans.score.evidence_json = eval_res.evidence
                 ans.score.strengths = eval_res.strengths
                 ans.score.weaknesses = eval_res.weaknesses
@@ -134,6 +170,27 @@ def _run_background_post_answer(
                 ans.score.prompt_version = eval_res.prompt_version
                 ans.score.run_count = eval_res.run_count
                 ans.score.flags_json = eval_res.flags
+            db.commit()
+
+        if settings.llm_mode == "online" and not done and question_id is not None:
+            db.expire_all()
+            db.refresh(interview)
+            scored_question = next(
+                (question for question in interview.questions if question.id == question_id), None
+            )
+            if (
+                scored_question is not None
+                and scored_question.answers
+                and scored_question.answers[-1].score is not None
+            ):
+                interviewer = build_llm_router(settings, role="interviewer")
+                advance_online_interview_after_scoring(
+                    db,
+                    interview=interview,
+                    question=scored_question,
+                    interviewer_provider=interviewer,
+                )
+                db.commit()
         db.commit()
 
         if done:
@@ -145,6 +202,8 @@ def _run_background_post_answer(
             )
     except LLMError:
         db.rollback()
+        if settings.llm_mode == "online":
+            raise
         failed_iv = db.get(Interview, interview_id)
         if failed_iv is not None:
             failed_iv.status = "failed"
@@ -199,9 +258,10 @@ def post_answer(
         settings=settings,
         interviewer_provider=interviewer_provider,
     )
-    background_tasks.add_task(
-        _run_background_post_answer, interview_id, settings, resp.done, body.question_id
-    )
+    if settings.llm_mode != "online":
+        background_tasks.add_task(
+            _run_background_post_answer, interview_id, settings, resp.done, body.question_id
+        )
     return resp
 
 
@@ -230,6 +290,13 @@ async def upload_audio_answer(
     target_q = next((q for q in interview.questions if q.id == question_id), None)
     if target_q is None:
         raise AppError(404, "QUESTION_NOT_FOUND", "Question not found in this interview.")
+    if target_q.answers or target_q.idx != int((interview.settings_json or {}).get("current_idx", 1)):
+        raise AppError(409, "INVALID_QUESTION_STATE", "Record an answer for the current question.")
+
+    if settings.effective_stt_provider == "groq" and (
+        interview.resume is None or interview.resume.cloud_consent_at is None
+    ):
+        raise AppError(422, "CLOUD_CONSENT_REQUIRED", "Upload your resume with cloud consent before using cloud speech.")
 
     with stage_timer("upload", interview_id=interview_id, question_idx=target_q.idx):
         raw_bytes = await file.read()
@@ -263,7 +330,17 @@ async def upload_audio_answer(
             except AppError:
                 role_topics = []
 
-            if "resume_skills" in inspect.signature(transcribe_with_faster_whisper).parameters:
+            if settings.effective_stt_provider == "groq":
+                tx = get_groq_whisper_provider(
+                    settings.groq_api_key, timeout_s=settings.stt_timeout_s,
+                ).transcribe(
+                    wav_path, duration_s, resume_skills=resume_skills,
+                    role_topics=role_topics, language=settings.stt_language,
+                    fast_model=settings.stt_fast_model, verify_model=settings.stt_verify_model,
+                    verify_uncertain=settings.stt_verify_uncertain,
+                    quota_settings=settings,
+                )
+            elif "resume_skills" in inspect.signature(transcribe_with_faster_whisper).parameters:
                 tx = transcribe_with_faster_whisper(
                     wav_path,
                     duration_s,
@@ -274,6 +351,9 @@ async def upload_audio_answer(
             else:
                 tx = transcribe_with_faster_whisper(wav_path, duration_s, settings=settings)
             metrics = compute_metrics_from_transcription(tx)
+    except CloudSTTQuotaError as exc:
+        stored_path.unlink(missing_ok=True)
+        raise AppError(429, "SPEECH_QUOTA_EXHAUSTED", f"Speech quota paused. Retry in {int(exc.retry_after_s) + 1} seconds or type your answer.") from exc
     except AppError:
         stored_path.unlink(missing_ok=True)
         wav_path.unlink(missing_ok=True)
@@ -288,7 +368,7 @@ async def upload_audio_answer(
             stt_engine="unavailable",
             audio_retained=False,
             fallback_to_text=True,
-            message="Local speech-to-text is unavailable; please type your answer instead.",
+            message="Speech-to-text is unavailable; please type your answer instead.",
         )
     finally:
         wav_path.unlink(missing_ok=True)
@@ -302,6 +382,7 @@ async def upload_audio_answer(
         "confidence_score": metrics.confidence_score,
         "audio_path": retained_path,
         "duration_s": metrics.duration_s,
+        "raw_transcript": tx.raw_text or tx.text,
     }
     meta["pending_audio"] = pending
     interview.settings_json = meta
@@ -321,6 +402,10 @@ async def upload_audio_answer(
     return AudioTranscriptResponse(
         question_id=question_id,
         transcript=tx.text,
+        raw_transcript=tx.raw_text or tx.text,
+        requires_confirmation=tx.requires_confirmation,
+        verification_used=tx.verification_used,
+        quality_flags=list(tx.quality_flags),
         delivery_metrics=metrics,
         stt_engine=tx.engine,
         language=tx.language,
@@ -376,8 +461,13 @@ def finish_early(
     settings: Settings = Depends(get_app_settings),
 ) -> InterviewFinishResponse:
     """End an interview early and mark it finished."""
-    interview = finish_interview(db, interview_id=interview_id, user_id=current_user.id)
-    background_tasks.add_task(_run_background_post_answer, interview_id, settings, True)
+    interview = finish_interview(db, interview_id=interview_id, user_id=current_user.id, commit=settings.llm_mode != "online")
+    if settings.llm_mode == "online":
+        enqueue_evaluation_job(db, kind="evaluate", idempotency_key=f"finish:{interview_id}",
+                               interview_id=interview_id, payload={"done": True})
+        db.commit()
+    else:
+        background_tasks.add_task(_run_background_post_answer, interview_id, settings, True)
     return InterviewFinishResponse(interview_id=interview.id, status=interview.status)
 
 

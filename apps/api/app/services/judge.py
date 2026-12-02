@@ -28,6 +28,9 @@ class JudgeEvaluation:
     flags: list[str]
     first_try_valid: bool = True
     topic_coverage: float | None = None
+    correctness: float | None = None
+    concept_coverage: float | None = None
+    practical_understanding: float | None = None
 
 _ALPHA_TOKEN_RE = re.compile(r"[A-Za-z]+")
 _WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -429,6 +432,9 @@ def judge_answer_full_detailed(
 ) -> JudgeEvaluation:
     """Execute full Section 11.3 judge protocol and capture provider provenance."""
     cfg = settings or get_settings()
+    if cfg.llm_mode == "online":
+        from app.services.online_judge import evaluate_online
+        return evaluate_online(question_text, answer_text, expected_topics, provider, cfg)
     gate_flag = run_answer_gate_checks(question_text, answer_text)
     if gate_flag is not None:
         return JudgeEvaluation(

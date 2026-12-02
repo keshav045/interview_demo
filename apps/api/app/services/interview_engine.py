@@ -1,5 +1,6 @@
 """Persistent database-backed interview state machine and orchestration."""
 
+import statistics
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
@@ -7,7 +8,17 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.core.errors import AppError
-from app.db.models import Answer, AuditEvent, Interview, Question, Resume, Score, User
+from app.core.timing import stage_timer
+from app.db.models import (
+    Answer,
+    AuditEvent,
+    EvaluationJob,
+    Interview,
+    Question,
+    Resume,
+    Score,
+    User,
+)
 from app.llm.base import LLMError, LLMProvider, LLMUnavailableError
 from app.prompts import load_prompt
 from app.schemas.interview import (
@@ -22,6 +33,7 @@ from app.schemas.interview import (
 )
 from app.schemas.resume import ResumeProfile
 from app.services.question_planner import plan_interview_questions, token_jaccard
+from app.services.quota_jobs import enqueue_evaluation_job
 from app.services.role_loader import load_role_profile
 
 _MAX_INTERVIEW_SECONDS = 45 * 60
@@ -79,6 +91,8 @@ def create_interview_session(
         raise AppError(404, "RESUME_NOT_FOUND", "Resume not found.")
     if resume.user_id != user_id:
         raise AppError(403, "FORBIDDEN", "You do not have access to this resume.")
+    if cfg.privacy_mode == "cloud" and resume.cloud_consent_at is None:
+        raise AppError(422, "CLOUD_CONSENT_REQUIRED", "Re-upload this resume with cloud processing consent.")
 
     role_profile = load_role_profile(body.role)
     profile = ResumeProfile.model_validate(resume.profile_json)
@@ -264,6 +278,84 @@ def _adapt_upcoming_difficulty(questions: list[Question], current_idx: int) -> N
         next_tech.difficulty = _DIFF_DOWN.get(next_tech.difficulty, next_tech.difficulty)
 
 
+def advance_online_interview_after_scoring(
+    db: Session,
+    *,
+    interview: Interview,
+    question: Question,
+    interviewer_provider: LLMProvider,
+) -> Question | None:
+    """Choose an adaptive follow-up or the next core question after durable scoring."""
+    if not question.answers or question.answers[-1].score is None:
+        return None
+    score = question.answers[-1].score
+    questions = sorted(interview.questions, key=lambda item: item.idx)
+    state_meta = dict(interview.settings_json or {})
+    if interview.status != "active" or int(state_meta.get("current_idx", 1)) != question.idx:
+        return None
+    total_followups = int(state_meta.get("total_followups", 0))
+    existing_followup = next(
+        (item for item in questions if item.parent_question_id == question.id), None
+    )
+    technical_scores = [
+        float(value)
+        for value in (
+            score.correctness,
+            score.depth,
+            score.concept_coverage,
+        )
+        if value is not None
+    ]
+    needs_followup = (
+        question.type != "followup"
+        and existing_followup is None
+        and total_followups < 3
+        and technical_scores
+        and statistics.mean(technical_scores) <= 3.0
+        and "requires_review" not in (score.flags_json or [])
+    )
+
+    next_question = existing_followup
+    if needs_followup:
+        followup_text = _generate_followup_text(
+            question,
+            question.answers[-1].text,
+            [str(item) for item in (score.weaknesses or [])],
+            interviewer_provider,
+        )
+        for later in sorted(questions, key=lambda item: item.idx, reverse=True):
+            if later.idx > question.idx:
+                later.idx += 1
+        db.flush()
+        next_question = Question(
+            interview=interview,
+            idx=question.idx + 1,
+            text=followup_text,
+            type="followup",
+            resume_ref=question.resume_ref,
+            competency=question.competency,
+            difficulty=question.difficulty,
+            parent_question_id=question.id,
+        )
+        db.add(next_question)
+        db.flush()
+        total_followups += 1
+    elif next_question is None:
+        next_question = next(
+            (item for item in questions if item.idx == question.idx + 1), None
+        )
+
+    if next_question is not None:
+        state_meta["current_idx"] = next_question.idx
+        state_meta["total_followups"] = total_followups
+        state_meta["num_questions"] = len(questions) + (1 if needs_followup else 0)
+        interview.settings_json = state_meta
+    else:
+        interview.status = "scoring"
+        interview.ended_at = interview.ended_at or datetime.now(timezone.utc)
+    return next_question
+
+
 def submit_answer(
     db: Session,
     *,
@@ -332,8 +424,10 @@ def submit_answer(
     state_meta["pending_audio"] = pending_audio_map
 
     answer = Answer(
-        question_id=target_q.id,
+        question=target_q,
         text=clean_text,
+        raw_transcript=pending_audio.get("raw_transcript") if pending_audio else None,
+        confirmed_transcript=clean_text if pending_audio else None,
         audio_path=audio_path,
         duration_s=effective_duration,
         word_count=len(clean_text.split()),
@@ -341,6 +435,31 @@ def submit_answer(
     )
     db.add(answer)
     db.flush()
+
+    if settings.llm_mode == "online":
+        # Commit the answer and its job together; provider outages cannot lose a turn.
+        next_question = next((q for q in questions if q.idx == current_idx + 1), None)
+        done = next_question is None
+        # Keep the current index until the persisted evaluation chooses a follow-up
+        # or advances to the next shared core question.
+        state_meta["current_idx"] = current_idx
+        interview.settings_json = state_meta
+        if done:
+            interview.status = "scoring"
+            interview.ended_at = datetime.now(timezone.utc)
+        enqueue_evaluation_job(
+            db, kind="evaluate", idempotency_key=f"answer:{answer.id}",
+            interview_id=interview.id,
+            payload={"question_id": target_q.id, "done": done},
+        )
+        db.add(AuditEvent(user_id=user_id, event="answer_submitted",
+                          meta_json={"interview_id": interview.id, "question_idx": target_q.idx, "done": done}))
+        db.commit()
+        return AnswerSubmitResponse(
+            done=done,
+            next_question=None,
+            progress=InterviewProgress(asked=current_idx, total=len(questions)),
+        )
 
     resume_excerpt = ""
     if interview.resume is not None and target_q.resume_ref:
@@ -356,20 +475,27 @@ def submit_answer(
     except AppError:
         expected_topics = [target_q.competency]
 
-    (
-        clarity,
-        depth,
-        relevance,
-        evidence_map,
-        strengths,
-        weaknesses,
-        judge_provider,
-        judge_model,
-        prompt_version,
-        flags,
-    ) = _score_answer_provisional(
-        target_q, clean_text, resume_excerpt, expected_topics, provider, request_id
-    )
+    with stage_timer(
+        "judge",
+        interview_id=interview_id,
+        question_idx=target_q.idx,
+        provider=str(getattr(provider, "provider_name", "unknown")),
+        model=settings.resolve_role_model("judge"),
+    ):
+        (
+            clarity,
+            depth,
+            relevance,
+            evidence_map,
+            strengths,
+            weaknesses,
+            judge_provider,
+            judge_model,
+            prompt_version,
+            flags,
+        ) = _score_answer_provisional(
+            target_q, clean_text, resume_excerpt, expected_topics, provider, request_id
+        )
 
     score = Score(
         answer_id=answer.id,
@@ -497,6 +623,15 @@ def get_interview_status(
     current_q = next((q for q in questions if q.idx == current_idx and not q.answers), None)
     answered_count = sum(1 for q in questions if q.answers)
     asked = current_q.idx if current_q is not None else answered_count
+    preparation_message = None
+    if interview.status == "active" and current_q is None:
+        pending_job = db.scalar(select(EvaluationJob).where(
+            EvaluationJob.interview_id == interview_id,
+            EvaluationJob.status.in_(["queued", "running"]),
+        ).order_by(EvaluationJob.available_at))
+        preparation_message = "Your answer is saved. Preparing your next question."
+        if pending_job is not None and pending_job.last_error_code:
+            preparation_message = "Your answer is saved. Processing is paused and will retry automatically. You can return from History."
 
     return InterviewStatusResponse(
         interview_id=interview.id,
@@ -506,13 +641,14 @@ def get_interview_status(
         status=interview.status,
         progress=InterviewProgress(asked=asked, total=len(questions)),
         current_question=_to_question_out(current_q) if current_q is not None else None,
+        preparation_message=preparation_message,
         questions=[_to_question_out(q) for q in questions],
         started_at=interview.started_at,
         ended_at=interview.ended_at,
     )
 
 
-def finish_interview(db: Session, *, interview_id: str, user_id: str) -> Interview:
+def finish_interview(db: Session, *, interview_id: str, user_id: str, commit: bool = True) -> Interview:
     """End an interview early and mark it ready for reporting."""
     interview = db.get(Interview, interview_id)
     if interview is None:
@@ -530,6 +666,7 @@ def finish_interview(db: Session, *, interview_id: str, user_id: str) -> Intervi
                 meta_json={"interview_id": interview.id},
             )
         )
-        db.commit()
-        db.refresh(interview)
+        if commit:
+            db.commit()
+            db.refresh(interview)
     return interview

@@ -33,6 +33,7 @@ class PrivacyInfoResponse(BaseModel):
     """Non-sensitive privacy, retention, and provider disclosure for Settings UI."""
 
     privacy_mode: Literal["local", "cloud"]
+    cloud_consent_required: bool
     llm_provider: str
     retention_days: int
     show_live_feedback: bool
@@ -66,16 +67,18 @@ def get_roles() -> RolesListResponse:
 @router.get("/privacy", response_model=PrivacyInfoResponse)
 def get_privacy_info(settings: Settings = Depends(get_app_settings)) -> PrivacyInfoResponse:
     """Return runtime data retention and LLM cloud disclosure settings."""
-    is_local = settings.privacy_mode == "local" or settings.llm_provider in ("mock", "ollama")
+    provider = settings.resolve_role_provider()
+    is_local = settings.privacy_mode == "local"
     cloud_summary = (
         "Local-only mode active: resume text, answers, and transcripts stay on this host and are never sent to remote cloud LLMs."
         if is_local
-        else "Cloud provider mode active: direct contact details (email, phone, candidate name) are redacted from resume text before outbound LLM calls."
+        else "Cloud processing: resume excerpts and interview answers are sent to the configured AI provider. Voice recordings are sent to Groq when cloud speech is enabled. Direct contact details are redacted from resume text before extraction."
     )
     tts_status = get_tts_mode(settings)
     return PrivacyInfoResponse(
         privacy_mode=settings.privacy_mode,
-        llm_provider=settings.llm_provider,
+        cloud_consent_required=not is_local,
+        llm_provider=provider,
         retention_days=settings.retention_days,
         show_live_feedback=settings.show_live_feedback,
         tts_engine=settings.tts_engine,

@@ -5,14 +5,19 @@ import math
 import struct
 import subprocess
 import wave
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
+from sqlalchemy import select
 
 from app.config import Settings
+from app.db.models import Answer, Resume
+from app.db.session import create_db_engine, create_session_factory
 from app.main import create_app
 from app.services.stt import (
     TranscriptionOutput,
@@ -22,6 +27,44 @@ from app.services.stt import (
     resolve_ffmpeg_executable,
 )
 from app.services.tts import get_tts_mode
+
+
+def test_cloud_audio_requires_consent_and_preserves_raw_and_corrected_text(tmp_path, monkeypatch):
+    client, headers, iv_id, q_id, storage = _setup_interview(tmp_path)
+    cfg = client.app.state.settings
+    cfg.stt_provider = "groq"
+    cfg.privacy_mode = "cloud"
+    cfg.groq_api_key = "test-speech-key"
+    output = TranscriptionOutput(
+        text="We used pgvector with HNSW indexing.", raw_text="We used PG vector.",
+        requires_confirmation=True, verification_used=True, quality_flags=("low_logprob",),
+        language="en", duration_s=1, words=[], speech_segments=[], engine="groq-whisper", real_time_factor=.1,
+    )
+    monkeypatch.setattr("app.api.v1.interviews.get_groq_whisper_provider",
+                        lambda *args, **kwargs: SimpleNamespace(transcribe=lambda *a, **k: output))
+    try:
+        def upload():
+            return client.post(f"/api/v1/interviews/{iv_id}/audio", headers=headers,
+                               data={"question_id": q_id}, files={"file": ("voice.wav", _make_wav_bytes(1), "audio/wav")})
+        assert upload().status_code == 422
+        factory = create_session_factory(create_db_engine(cfg))
+        with factory() as db:
+            db.scalar(select(Resume)).cloud_consent_at = datetime.now(timezone.utc)
+            db.commit()
+        response = upload()
+        assert response.status_code == 200
+        assert response.json()["requires_confirmation"] is True
+        assert response.json()["raw_transcript"] == "We used PG vector."
+        corrected = "We used PostgreSQL with pgvector and HNSW indexing."
+        assert client.post(f"/api/v1/interviews/{iv_id}/answers", headers=headers,
+                           json={"question_id": q_id, "text": corrected}).status_code == 200
+        with factory() as db:
+            answer = db.scalar(select(Answer))
+            assert answer.raw_transcript == "We used PG vector."
+            assert answer.confirmed_transcript == answer.text == corrected
+        assert list((storage / "audio_tmp").glob("*")) == []
+    finally:
+        client.__exit__(None, None, None)
 
 
 def _make_wav_bytes(duration_s: float = 2.0, freq_hz: float = 440.0, sample_rate: int = 22050) -> bytes:
@@ -215,7 +258,7 @@ def test_audio_upload_rejects_oversized_and_invalid_files(tmp_path: Path) -> Non
 
 def test_tts_defaults_to_browser_mode_and_pause_metric_calculation() -> None:
     """TTS defaults to browser mode; long pause counting detects >2.0s silences."""
-    assert get_tts_mode()["engine"] == "browser"
+    assert get_tts_mode(Settings(_env_file=None))["engine"] == "browser"
     tx = TranscriptionOutput(
         text="We used pgvector because relational filtering kept latency low",
         language="en",

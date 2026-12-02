@@ -1,0 +1,150 @@
+schema_version: "1"
+corpus_id: interviewx-core-technical-references
+corpus_version: "2026.12.1"
+documents:
+  - source_id: ix-rag-evaluation-v1
+    title: Retrieval-Augmented Generation Evaluation Rubric
+    version: "1.0"
+    source_kind: project_authored_rubric
+    role_ids: [genai_engineer]
+    topic_tags: [rag_systems, chunking, embeddings, vector_search, evaluation]
+    sections:
+      - section_id: retrieval-quality
+        heading: Retrieval quality and experiment design
+        text: >-
+          Evaluate retrieval on labeled queries with independently judged relevant passages. Report
+          Recall at K to measure whether relevant evidence is present, Precision at K to measure noise,
+          reciprocal rank for the first useful passage, and nDCG when relevance has grades. Keep related
+          query families in the same split and freeze held-out data before selecting chunk size, overlap,
+          embedding model, fusion weights, or reranking thresholds.
+      - section_id: hybrid-retrieval
+        heading: Hybrid lexical and dense retrieval
+        text: >-
+          Lexical retrieval is strong for exact API names, error codes, acronyms, and identifiers. Dense
+          retrieval helps with paraphrases and conceptual similarity. Retrieve candidates from both
+          indexes, combine ranks with reciprocal rank fusion, and rerank only the bounded merged set.
+          Store stable source and chunk identifiers so every evaluation claim can cite the exact evidence.
+      - section_id: chunking-and-filtering
+        heading: Structure-aware chunking and tenant filters
+        text: >-
+          Split documentation at headings and semantic section boundaries before applying token windows.
+          Preserve title, version, topic tags, and source metadata on every chunk. Apply authorization and
+          tenant filters before returning evidence. Chunk overlap can protect boundary context, but large
+          overlap increases duplication and can crowd diverse passages out of the top K results.
+
+  - source_id: ix-llm-generation-v1
+    title: Language Model Generation Fundamentals Rubric
+    version: "1.0"
+    source_kind: project_authored_rubric
+    role_ids: [genai_engineer]
+    topic_tags: [llm_fundamentals, tokenization, context_window, sampling]
+    sections:
+      - section_id: context-budget
+        heading: Tokens and context budgets
+        text: >-
+          Tokenization determines the units counted against a model context window. The context budget
+          includes instructions, conversation history, retrieved evidence, tool results, and generated
+          output. A robust design reserves output capacity, bounds retrieved evidence, and handles inputs
+          that exceed the available context instead of silently truncating critical instructions.
+      - section_id: sampling-controls
+        heading: Sampling and reproducibility
+        text: >-
+          Temperature changes how sharply token probabilities are sampled, while top-p restricts sampling
+          to a cumulative probability mass. Lower randomness can improve repeatability for structured
+          evaluation, but deterministic settings do not guarantee identical output across model updates.
+          Validate schemas and record model, prompt version, sampling settings, and finish reason.
+
+  - source_id: ix-api-reliability-v1
+    title: Reliable API Design Rubric
+    version: "1.0"
+    source_kind: project_authored_rubric
+    role_ids: [backend_engineer, genai_engineer]
+    topic_tags: [api_design, rest, validation, pagination, idempotency, rate_limiting]
+    sections:
+      - section_id: contracts-and-validation
+        heading: API contracts and input validation
+        text: >-
+          Define request and response schemas, validate at the trust boundary, and return stable error
+          codes that clients can act on. Pagination needs a deterministic ordering and an explicit cursor
+          or bounded page contract. Authorization must be enforced on every resource lookup, including
+          nested resources and background jobs.
+      - section_id: idempotency-and-limits
+        heading: Idempotency and rate limits
+        text: >-
+          Retried mutations need an idempotency key tied to the authenticated owner and operation. Persist
+          the result before acknowledging success so a network retry returns the same outcome. Rate limits
+          should identify the constrained resource, expose a retry time when possible, and avoid consuming
+          reserved quota twice for the same idempotent request.
+
+  - source_id: ix-database-systems-v1
+    title: Database Correctness and Performance Rubric
+    version: "1.0"
+    source_kind: project_authored_rubric
+    role_ids: [backend_engineer, genai_engineer]
+    topic_tags: [databases_and_sql, indexing, transactions, query_plans, migrations]
+    sections:
+      - section_id: indexes-and-plans
+        heading: Indexes and query plans
+        text: >-
+          Choose indexes from observed query predicates, ordering, join patterns, selectivity, and write
+          cost. Verify the decision with an execution plan and production-shaped data. An index can reduce
+          reads while increasing storage and write amplification, and a composite index is useful only
+          when its column order supports the workload.
+      - section_id: transactions-and-migrations
+        heading: Transactions and safe migrations
+        text: >-
+          Transactions protect invariants when related changes must commit or roll back together. Select
+          an isolation level based on anomalies the application must prevent. Production migrations should
+          be backward compatible across a rolling deployment, avoid long blocking rewrites, include a
+          verification query, and define a recovery path for partial failure.
+
+  - source_id: ix-concurrency-distributed-v1
+    title: Concurrency and Distributed Reliability Rubric
+    version: "1.0"
+    source_kind: project_authored_rubric
+    role_ids: [backend_engineer, genai_engineer]
+    topic_tags: [concurrency_and_async, async_io, locks, queues, distributed_systems, retries, circuit_breakers, consistency, caching]
+    sections:
+      - section_id: async-and-queues
+        heading: Async I/O, locks, and queues
+        text: >-
+          Async I/O improves concurrency when work spends time waiting on nonblocking operations. CPU-bound
+          work still needs bounded workers or separate processes. Protect shared state with the narrowest
+          appropriate synchronization, use bounded queues for backpressure, and make workers idempotent so
+          retries do not duplicate durable effects.
+      - section_id: retries-and-circuits
+        heading: Retries and circuit breakers
+        text: >-
+          Retry only transient failures with bounded attempts, exponential backoff, and jitter. Respect a
+          provider retry-after value and keep the operation idempotent. A circuit breaker stops repeated
+          calls to an unhealthy dependency, then permits a controlled probe after a cooldown. Record which
+          dependency, attempt, and final outcome occurred without logging sensitive payloads.
+      - section_id: cache-consistency
+        heading: Cache consistency
+        text: >-
+          Define the source of truth, cache key scope, invalidation trigger, and acceptable staleness before
+          adding a cache. Prevent cross-tenant keys, stampedes, and unbounded growth. Cache-aside is simple
+          but can briefly serve stale values after a write, so invalidate or version entries according to
+          the consistency requirement.
+
+  - source_id: ix-testing-operations-v1
+    title: Testing and Operations Rubric
+    version: "1.0"
+    source_kind: project_authored_rubric
+    role_ids: [backend_engineer, genai_engineer]
+    topic_tags: [testing_and_ops, mlops_and_quality, testing, docker, ci, logging, monitoring]
+    sections:
+      - section_id: test-strategy
+        heading: Layered testing strategy
+        text: >-
+          Unit tests cover deterministic business rules, integration tests cover database and provider
+          boundaries, and end-to-end tests cover the user workflow. Add a regression test for a specific
+          failure before changing the implementation. Keep external model tests separate from offline CI
+          and label synthetic pipeline smoke results independently from human-reviewed quality metrics.
+      - section_id: observability
+        heading: Operational observability
+        text: >-
+          Emit structured logs, metrics, and traces with request and job identifiers. Measure latency by
+          stage and publish percentiles alongside error and abstention rates. Logs should contain metadata
+          needed for diagnosis while excluding resumes, answers, credentials, and raw audio. Alerts need a
+          clear owner and an action that can restore service or protect data.
