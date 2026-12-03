@@ -116,3 +116,130 @@ test("mobile phone viewport: upload and complete 3-question interview without ho
   await expect(page.getByRole("heading", { name: /Evaluation Report/i })).toBeVisible();
   await maybeCapture(page, "mobile_report.png");
 });
+
+test("voice hands-free flow: auto-speaks, starts timed listening, auto-submits, and finishes", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const fakeTrack = { stop: () => undefined };
+    const fakeStream = { getTracks: () => [fakeTrack] };
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => fakeStream },
+    });
+
+    class FakeMediaRecorder {
+      state = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable: ((evt: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["fake-webm"], { type: "audio/webm" }) });
+        this.onstop?.();
+      }
+    }
+    (window as unknown as { MediaRecorder: unknown }).MediaRecorder = FakeMediaRecorder;
+
+    const fakeSynth = {
+      speaking: false,
+      cancel: () => {
+        fakeSynth.speaking = false;
+      },
+      speak: (utter: { onstart?: () => void; onend?: () => void }) => {
+        fakeSynth.speaking = true;
+        window.setTimeout(() => {
+          utter.onstart?.();
+          window.setTimeout(() => {
+            fakeSynth.speaking = false;
+            utter.onend?.();
+          }, 80);
+        }, 30);
+      },
+    };
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: fakeSynth,
+    });
+    (window as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+      text: string;
+      rate = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((evt: { error: string }) => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    };
+  });
+
+  await page.route("**/api/v1/interviews/*/audio", async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        question_id: "mock-q",
+        transcript:
+          "We selected pgvector with HNSW indexing inside Postgres so tenant filtering stayed transactional and lowered p95 latency.",
+        raw_transcript:
+          "We selected pgvector with HNSW indexing inside Postgres so tenant filtering stayed transactional and lowered p95 latency.",
+        requires_confirmation: false,
+        verification_used: false,
+        quality_flags: [],
+        delivery_metrics: {
+          duration_s: 6.5,
+          word_count: 19,
+          words_per_minute: 175,
+          filler_count: 0,
+          filler_rate_per_min: 0,
+          pause_count: 0,
+          longest_pause_s: 0,
+          hedge_count: 0,
+          confidence_score: 4,
+          confidence_applicable: true,
+        },
+        stt_engine: "deepgram-nova-3",
+        language: "en",
+        real_time_factor: 0.1,
+        audio_retained: false,
+        fallback_to_text: false,
+        message: null,
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Continue as Guest" }).click();
+  await expect(page).toHaveURL(/\/new$/);
+
+  await page.setInputFiles("#resume-file-input", sampleResumePdf);
+  await expect(page.locator("#profile-skills")).toBeVisible();
+  await page.locator("#mode-select").selectOption("voice");
+  await page.locator("#question-count").fill("3");
+  await page.getByRole("button", { name: "Start Interview" }).click();
+  await expect(page).toHaveURL(/\/interview\/.+/);
+
+  for (let step = 0; step < 8; step++) {
+    if (page.url().includes("/processing/") || page.url().includes("/report/")) {
+      break;
+    }
+    await expect(page.getByText(/Time Left: \d{2}:\d{2} \/ \d{2}:\d{2}/)).toBeVisible();
+    const finishBtn = page.getByRole("button", { name: "Finish & Submit Now" });
+    await expect(finishBtn).toBeVisible({ timeout: 10_000 });
+    await finishBtn.click();
+    await page.waitForTimeout(300);
+  }
+
+  await expect(page).toHaveURL(/\/report\/.+/, { timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: /Evaluation Report/i })).toBeVisible();
+});

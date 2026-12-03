@@ -391,7 +391,7 @@ export function NewInterviewPage() {
                 onChange={(e) => setMode(e.target.value as "text" | "voice")}
               >
                 <option value="text">Text Only (Confidence N/A)</option>
-                <option value="voice">Voice + Transcript Review</option>
+                <option value="voice">Voice (Auto-Speak, Timed Listen &amp; Auto-Submit)</option>
               </select>
             </div>
 
