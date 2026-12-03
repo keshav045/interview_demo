@@ -47,9 +47,9 @@ DEFAULT_ONLINE_MODELS: dict[str, dict[str, str]] = {
         "fast": "openrouter/free",
     },
     "nvidia": {
-        "interviewer": "meta/llama-3.1-8b-instruct",
-        "judge": "meta/llama-3.3-70b-instruct",
-        "fast": "meta/llama-3.1-8b-instruct",
+        "interviewer": "google/gemma-3-12b-it",
+        "judge": "google/gemma-3-12b-it",
+        "fast": "google/gemma-3-12b-it",
     },
 }
 _ONLINE_MODELS = DEFAULT_ONLINE_MODELS["groq"]

@@ -17,9 +17,9 @@ InterviewX includes [render.yaml](../render.yaml) and [docker/render.Dockerfile]
 
 | Role | Provider | Default Model | Override Env Var |
 | --- | --- | --- | --- |
-| Extraction (`fast`) | NVIDIA NIM | `meta/llama-3.1-8b-instruct` | `ONLINE_MODEL_FAST` |
-| Interviewer (`interviewer`) | NVIDIA NIM | `meta/llama-3.1-8b-instruct` | `ONLINE_MODEL_INTERVIEWER` |
-| Judge & Coach (`judge`) | NVIDIA NIM | `meta/llama-3.3-70b-instruct` | `ONLINE_MODEL_JUDGE` |
+| Extraction (`fast`) | NVIDIA NIM | `google/gemma-3-12b-it` | `ONLINE_MODEL_FAST` |
+| Interviewer (`interviewer`) | NVIDIA NIM | `google/gemma-3-12b-it` | `ONLINE_MODEL_INTERVIEWER` |
+| Judge & Coach (`judge`) | NVIDIA NIM | `google/gemma-3-12b-it` | `ONLINE_MODEL_JUDGE` |
 | Voice STT | Deepgram | `nova-3` | `DEEPGRAM_STT_MODEL` |
 | Question TTS | Deepgram | `aura-2-thalia-en` | `DEEPGRAM_TTS_MODEL` |
 

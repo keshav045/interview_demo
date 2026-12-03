@@ -193,7 +193,7 @@ def test_openrouter_and_nvidia_validation_and_generation() -> None:
     )
     nv_res = build_llm_router(nv_cfg, role="judge").generate([], json_schema={"type": "object"})
     nv_payload = json.loads(nv_route.calls.last.request.content)
-    assert nv_payload["model"] == "meta/llama-3.3-70b-instruct"
+    assert nv_payload["model"] == "google/gemma-3-12b-it"
     assert nv_payload["response_format"]["type"] == "json_schema"
     assert nv_res.provider == "nvidia"
 

@@ -51,7 +51,7 @@ services:
         fromService:
           type: web
           name: interviewx-web
-          property: host
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
 
   - type: web
     name: interviewx-web
@@ -68,4 +68,4 @@ services:
         fromService:
           type: web
           name: interviewx-api
-          property: host
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
