@@ -48,7 +48,7 @@ jobs:
           python -c "import json, sys; sys.path.insert(0, 'apps/api'); from app.main import app; generated = app.openapi(); committed = json.load(open('docs/openapi.json', encoding='utf-8')); assert generated == committed, 'docs/openapi.json is out of date'"
 
       - name: Publish OpenAPI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: interviewx-openapi
           path: docs/openapi.json
