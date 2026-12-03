@@ -15,14 +15,14 @@
     "@tanstack/react-query": "^5.66.0",
     "livekit-client": "^2.26.2",
     "openapi-fetch": "^0.13.4",
-    "react": "^18.3.1",
+    "react": "^19.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.1.5",
     "recharts": "^2.15.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.50.1",
-    "@types/react": "^18.3.18",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "openapi-typescript": "^7.6.1",
