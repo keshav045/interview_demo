@@ -1,6 +1,6 @@
 # Lean runtime dependencies for Render / 512 MB hosted deployment
 # Excludes local-only ML/WebRTC wheels (faster-whisper, fastembed, pandas, livekit).
-fastapi==0.165.0
+fastapi==0.165.2
 uvicorn==0.55.0
 pydantic==2.14.4
 pydantic-settings==2.16.3
